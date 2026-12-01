@@ -71,6 +71,7 @@ pub const Entry = struct {
     /// The overlay's Refresh, done before its next frame draws.
     restart: bool = false,
     error_msg: ?[]const u8 = null,
+    retry_status: ?[]u8 = null,
     inputs: []const Input = &.{},
     sections: std.ArrayList(Section) = .empty,
     raw: std.ArrayList(u8) = .empty,
@@ -157,6 +158,7 @@ fn drop(e: *Entry) void {
         s.* = null;
     };
     if (e.run) |r| r.cancel();
+    if (e.retry_status) |s| e.gpa.free(s);
     e.sections.deinit(e.gpa);
     e.raw.deinit(e.gpa);
     e.arena.deinit();
@@ -173,7 +175,14 @@ fn redraw(e: *const Entry) void {
     if (t.browser) |b| b.redraw();
 }
 
+fn setRetryStatus(e: *Entry, text: ?[]const u8) void {
+    const next: ?[]u8 = if (text) |t| (e.gpa.dupe(u8, t) catch null) else null;
+    if (e.retry_status) |old| e.gpa.free(old);
+    e.retry_status = next;
+}
+
 fn fail(e: *Entry, why: []const u8) void {
+    setRetryStatus(e, null);
     e.status = .failed;
     e.error_msg = e.arena.allocator().dupe(u8, sse.prefix(why, 300)) catch null;
     if (Tab.alive(e.tab)) |t| syncChat(e, t.kea.ai, true);
@@ -394,13 +403,14 @@ const Run = struct {
 
     fn start(e: *Entry, m: *ai.Ai, r: ubi.Ready) void {
         const run = e.gpa.create(Run) catch return fail(e, "Couldn't ask the AI");
-        run.* = .{ .gpa = e.gpa, .m = m, .entry = e.id, .arena = .init(e.gpa), .asking = .{ .gpa = e.gpa, .owner = run, .on_piece = piece, .on_end = ended, .most = 40_000 } };
+        run.* = .{ .gpa = e.gpa, .m = m, .entry = e.id, .arena = .init(e.gpa), .asking = .{ .gpa = e.gpa, .owner = run, .on_piece = piece, .on_retry = retrying, .on_end = ended, .most = 40_000 } };
         run.setUp(e, r) catch {
             run.free();
             return fail(e, "Couldn't ask the AI");
         };
         e.run = run;
         e.status = .streaming;
+        setRetryStatus(e, null);
         redraw(e);
         if (run.provider.takesKey()) return m.keys.key(m, run.provider, run, keyed);
         keyed(run, null);
@@ -450,9 +460,21 @@ const Run = struct {
         run.asking.begin(run.m, .{ .provider = run.provider, .model = run.model, .system = run.system, .messages = one, .key = run.key, .max_tokens = 8192 });
     }
 
+    fn retrying(raw: *anyopaque, attempt: u32, max: u32, _: []const u8) void {
+        const run: *Run = @ptrCast(@alignCast(raw));
+        const e = byId(run.entry) orelse return;
+        e.raw.clearRetainingCapacity();
+        e.sections.clearRetainingCapacity();
+        var buf: [64]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Retrying ({d}/{d})…", .{ attempt, max }) catch "Retrying…";
+        setRetryStatus(e, msg);
+        redraw(e);
+    }
+
     fn piece(raw: *anyopaque, text: []const u8) bool {
         const run: *Run = @ptrCast(@alignCast(raw));
         const e = byId(run.entry) orelse return false;
+        if (text.len > 0 and e.retry_status != null) setRetryStatus(e, null);
         feed(e, text);
         redraw(e);
         return true;
@@ -463,6 +485,7 @@ const Run = struct {
         defer run.free();
         const e = byId(run.entry) orelse return;
         e.run = null;
+        setRetryStatus(e, null);
         parseStreamInto(e.gpa, &e.sections, e.raw.items, true) catch {};
         if (e.sections.items.len == 0) return fail(e, run.asking.failure orelse "The AI's answer had no sections");
         e.status = .done;

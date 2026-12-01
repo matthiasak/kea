@@ -140,6 +140,7 @@ pub fn compactWith(self: *Assistant, p: ai.Provider, model: []const u8) void {
     const start = folded(self.chat);
     const end = @as(isize, @intCast(self.chat.turns.len)) - 2;
     if (end <= @as(isize, @intCast(start))) return self.announce("Nothing to compact yet");
+    self.setCompactError(null);
     self.compact_run += 1;
     self.compacting = true;
     runs.Compact.start(self, p, model, start, @intCast(end));
@@ -192,10 +193,13 @@ pub fn cleanUp(self: *Assistant) void {
 pub fn stop(self: *Assistant) void {
     if (self.task) |t| t.cancel();
     self.task = null;
+    self.clearLive();
     self.compact_run += 1;
     if (self.compactor) |c| c.cancel();
     self.compactor = null;
     self.compacting = false;
+    self.setCompactStatus(null);
+    self.setCompactError(null);
 }
 
 pub fn addAttachment(self: *Assistant, name: []const u8, media_type: []const u8, data: []const u8, is_image: bool) void {
@@ -430,4 +434,23 @@ pub fn takeAttachments(self: *Assistant, a: A, images: *std.ArrayList(@import("c
             extra_text.* = aw.toArrayList();
         }
     }
+}
+
+fn replaceOwned(gpa: A, slot: *?[]u8, text: ?[]const u8) void {
+    const next: ?[]u8 = if (text) |t| (gpa.dupe(u8, t) catch null) else null;
+    if (slot.*) |old| gpa.free(old);
+    slot.* = next;
+}
+
+pub fn setLiveStatus(self: *Assistant, text: ?[]const u8) void {
+    const l = &(self.live orelse return);
+    replaceOwned(self.gpa, &l.status, text);
+}
+
+pub fn setCompactStatus(self: *Assistant, text: ?[]const u8) void {
+    replaceOwned(self.gpa, &self.compact_status, text);
+}
+
+pub fn setCompactError(self: *Assistant, text: ?[]const u8) void {
+    replaceOwned(self.gpa, &self.compact_error, text);
 }

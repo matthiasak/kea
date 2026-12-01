@@ -128,9 +128,11 @@ pub const Picks = struct {
     proposal: ?*organize.Proposal = null,
     organizing: ?[]u8 = null,
     organize_task: ?*organize.Organizing = null,
-    /// Apply, Discard or Stop pressed: done as the next frame starts, since
+    organize_prompt: ?[]u8 = null,
+    organize_error: ?[]u8 = null,
+    /// Apply, Discard, Stop, Retry or Dismiss pressed: done as the next frame starts, since
     /// this frame's text still points into what they free.
-    pressed: enum { none, apply, discard, stop } = .none,
+    pressed: enum { none, apply, discard, stop, retry_organize, dismiss_organize_error } = .none,
 
     /// A click on a row: ⇧ takes the rows from the last one clicked to this
     /// one, ⌘ adds it or takes it away, a plain click is that row alone.
@@ -156,6 +158,9 @@ pub const Picks = struct {
         self.shown = null;
         self.stopOrganizing(gpa);
         self.dropProposal();
+        self.clearOrganizeError(gpa);
+        if (self.organize_prompt) |p| gpa.free(p);
+        self.organize_prompt = null;
     }
 
     /// The run stopped (its answer never comes) and its words gone.
@@ -176,9 +181,17 @@ pub const Picks = struct {
         self.proposal = null;
     }
 
+    pub fn clearOrganizeError(self: *Picks, gpa: std.mem.Allocator) void {
+        if (self.organize_error) |e| gpa.free(e);
+        self.organize_error = null;
+    }
+
     fn deinit(self: *Picks, gpa: std.mem.Allocator) void {
         self.stopOrganizing(gpa);
         self.dropProposal();
+        self.clearOrganizeError(gpa);
+        if (self.organize_prompt) |p| gpa.free(p);
+        self.organize_prompt = null;
         self.ids.deinit(gpa);
         self.expanded.deinit(gpa);
         self.query.deinit();

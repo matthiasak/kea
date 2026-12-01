@@ -12,6 +12,7 @@ const card = @import("../design/card.zig");
 const controls = @import("../chrome/controls.zig");
 const presence = @import("../chrome/presence.zig");
 const disclose = @import("../chrome/disclose.zig");
+const spinner = @import("../chrome/spinner.zig").spinner;
 const motion = @import("../design/motion.zig");
 const markdown_view = @import("markdown_view.zig");
 const researcher = @import("researcher.zig");
@@ -67,9 +68,9 @@ fn pill(c: *ui.Context, p: *const Palette, e: *Entry, on: bool) void {
     const i = c.open(.{ .direction = .row, .gap = 4, .padding = .{ .left = 10, .right = 3, .top = 3, .bottom = 3 }, .radius = controls.capsule, .background = p.ground, .border = p.hairline, .shadow = card.swiftShadow(0.10, 14, 4), .align_items = .center }, "kea.researcher.pill");
     defer c.end();
     if (on) _ = c.interact(i, .{});
-    ui.icon(c, "graduationcap", .{ .size = 11, .weight = .medium, .color = p.muted });
+    if (e.status == .streaming) spinner(c) else ui.icon(c, "graduationcap", .{ .size = 11, .weight = .medium, .color = p.muted });
     const n = e.sections.items.len;
-    const said = if (e.status == .streaming) "Explaining…" else c.print("Feynman · {d} section{s}", .{ n, if (n == 1) "" else "s" });
+    const said = if (e.status == .streaming) (e.retry_status orelse "Explaining…") else c.print("Feynman · {d} section{s}", .{ n, if (n == 1) "" else "s" });
     ui.text(c, said, .{ .size = 11.5, .color = p.ink });
     if (controls.door(c, p, "arrow.up.left.and.arrow.down.right", .{ .help = "Expand" }).clicked and on) set(c, &e.minimized, false);
     if (controls.door(c, p, "xmark", .{ .help = "Dismiss" }).clicked and on) set(c, &e.dismissed, true);
@@ -89,23 +90,38 @@ fn expanded(b: *Browser, c: *ui.Context, p: *const Palette, t: *Tab, e: *Entry, 
     header(b, c, p, e, on);
     ui.column(c, .{ .scroll = true, .gap = 8, .width = .fill, .max_height = h - 44, .padding = .{ .left = 12, .right = 12, .bottom = 12 } });
     defer ui.end(c);
-    if (e.status == .failed) ui.text(c, e.error_msg orelse "Couldn't explain this page", .{ .size = 12, .color = p.muted, .wrap = true });
-    if (e.status == .streaming and e.sections.items.len == 0) ui.text(c, "Reading the sections…", .{ .size = 12, .color = p.muted, .wrap = true });
+    if (e.status == .failed) {
+        ui.row(c, .{ .gap = 8, .width = .fill, .padding = .xy(10, 8), .radius = 8, .background = p.wash, .border = p.red.alpha(0.35), .align_items = .center });
+        ui.icon(c, "exclamationmark.triangle", .{ .size = 11, .weight = .medium, .color = p.red });
+        ui.column(c, .{ .grow = 1, .min_width = 0 });
+        ui.text(c, e.error_msg orelse "Couldn't explain this page", .{ .size = 12, .color = p.ink, .wrap = true });
+        ui.end(c);
+        if (controls.pill(c, p, "Retry", .{}).clicked and on) set(c, &e.restart, true);
+        ui.end(c);
+    }
+    if (e.status == .streaming and e.sections.items.len == 0) {
+        ui.row(c, .{ .gap = 8, .align_items = .center });
+        spinner(c);
+        ui.text(c, e.retry_status orelse "Reading the sections…", .{ .size = 12, .color = p.muted, .wrap = true });
+        ui.end(c);
+    }
     for (e.sections.items, 0..) |*s, n| section(b, c, p, t, e, s, n, on);
 }
 
 fn header(b: *Browser, c: *ui.Context, p: *const Palette, e: *Entry, on: bool) void {
     ui.row(c, .{ .gap = 2, .width = .fill, .align_items = .center, .padding = .{ .left = 12, .right = 6, .top = 8, .bottom = 8 } });
     defer ui.end(c);
-    _ = c.open(.{ .pulse = if (e.status == .streaming) .{ .period = 1.4, .scale_amp = 0.06, .alpha_low = 0.45 } else null }, null);
-    ui.icon(c, "graduationcap", .{ .size = 12, .weight = .semibold, .color = p.muted });
-    c.end();
+    if (e.status == .streaming or e.status == .checking) {
+        spinner(c);
+    } else {
+        ui.icon(c, "graduationcap", .{ .size = 12, .weight = .semibold, .color = p.muted });
+    }
     {
         ui.column(c, .{ .grow = 1, .padding = .{ .left = 6 } });
         defer ui.end(c);
         ui.text(c, "Feynman Researcher", .{ .size = 12.5, .weight = .semibold, .color = p.ink, .truncate = .ellipsis });
         const status = switch (e.status) {
-            .checking, .streaming => "Explaining…",
+            .checking, .streaming => e.retry_status orelse "Explaining…",
             .done => e.title,
             .failed => "Stopped",
         };

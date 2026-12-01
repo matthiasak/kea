@@ -58,7 +58,8 @@ pub const bools = [_][]const u8{
 /// places, welcomed, downloads folder, passwords and passkeys, sync's own.
 pub const portable = bools ++ [_][]const u8{
     "look",            "sidebar.position", "glyph",       "search.engine", "search.custom",
-    "search.keywords", "pageZoom",         "ai.provider", "ai.models",     "shortcuts",
+    "search.keywords", "pageZoom",         "ai.provider", "ai.models",     "ai.retries",
+    "shortcuts",
 };
 
 pub const SyncTab = struct { url: []const u8, title: []const u8 };

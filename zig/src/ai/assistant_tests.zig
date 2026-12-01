@@ -18,11 +18,12 @@ const Stub = struct {
     next: usize = 0,
     /// Each request's messages, joined by "|", and its system prompt.
     asked: std.ArrayList([]u8) = .empty,
-    systems: std.ArrayList([]const u8) = .empty,
+    systems: std.ArrayList([]u8) = .empty,
 
     fn deinit(s: *Stub) void {
         for (s.asked.items) |x| t.allocator.free(x);
         s.asked.deinit(t.allocator);
+        for (s.systems.items) |x| t.allocator.free(x);
         s.systems.deinit(t.allocator);
     }
 
@@ -34,7 +35,7 @@ const Stub = struct {
             joined.appendSlice(t.allocator, m.text) catch {};
         }
         s.asked.append(t.allocator, joined.toOwnedSlice(t.allocator) catch &.{}) catch {};
-        s.systems.append(t.allocator, q.system) catch {};
+        s.systems.append(t.allocator, t.allocator.dupe(u8, q.system) catch &.{}) catch {};
         const reply = if (s.next < s.replies.len) s.replies[s.next] else "";
         s.next += 1;
         var words = std.mem.splitScalar(u8, reply, ' ');
@@ -87,6 +88,7 @@ test "chats store round-trip with the Assistant" {
     try t.expectEqualStrings("A parrot of the mountains.", b.chat.turns[0].answer);
 
     // A failed answer is kept with what went wrong; the earlier turn goes with the next question.
+    rig.prefs.set("ai_retries", 0);
     stub.replies = &.{"!fail"};
     stub.next = 0;
     b.send("And its colour?", ai.ollama, "llama3");
@@ -169,6 +171,7 @@ test "compaction: a failed batch stops it, keeping what was folded" {
     var rig: Rig = undefined;
     try rig.init(t.allocator);
     defer rig.deinit();
+    rig.prefs.set("ai_retries", 0);
     var stub: Stub = .{ .replies = &.{ "S1", "!fail" } };
     defer stub.deinit();
     stub.use(rig.ai);
@@ -264,4 +267,129 @@ test "attachments encode images as base64 and buffers as XML tags" {
     try t.expectEqual(@as(usize, 1), a.chat.turns.len);
     try t.expect(a.chat.turns[0].shot);
     try t.expect(std.mem.indexOf(u8, stub.asked.items[0], "<attachment name=\"notes.txt\">\nhello from buffer\n</attachment>") != null);
+}
+
+test "Send retries transient 503 without duplicating partial tokens" {
+    var rig: Rig = undefined;
+    try rig.init(t.allocator);
+    defer rig.deinit();
+    const ubi = @import("ubi_chat.zig");
+    const Mock = struct {
+        calls: u32 = 0,
+        fn stream(raw: ?*anyopaque, _: *ai.Ai, q: client.Ask, sink: client.Sink) ?client.Handle {
+            if (std.mem.eql(u8, q.system, ubi.naming) or std.mem.eql(u8, q.system, ubi.followups_system)) {
+                sink.done(sink.ctx, null);
+                return null;
+            }
+            const self: *@This() = @ptrCast(@alignCast(raw.?));
+            self.calls += 1;
+            if (self.calls <= 2) {
+                sink.piece(sink.ctx, "partial ");
+                sink.done(sink.ctx, .{ .http = .{ .status = 503, .said = "busy" } });
+            } else {
+                sink.piece(sink.ctx, "Clean final answer.");
+                sink.done(sink.ctx, null);
+            }
+            return null;
+        }
+    };
+    var mock: Mock = .{};
+    rig.ai.client = .{ .ctx = &mock, .stream = Mock.stream };
+    const a = try Assistant.create(rig.ai, null, false);
+    defer a.destroy();
+    a.send("Tell me", ai.ollama, "m");
+    try t.expectEqual(@as(u32, 3), mock.calls);
+    try t.expectEqual(@as(usize, 1), a.chat.turns.len);
+    try t.expectEqualStrings("Clean final answer.", a.chat.turns[0].answer);
+    try t.expect(a.chat.turns[0].failed == null);
+}
+
+test "assistant_tools HTTP 400 falls back without burning retries" {
+    var rig: Rig = undefined;
+    try rig.init(t.allocator);
+    defer rig.deinit();
+    rig.prefs.set("ai_web_search", true);
+    rig.prefs.set("ubi_tools", true);
+    const ubi = @import("ubi_chat.zig");
+    const Mock = struct {
+        calls: u32 = 0,
+        web_flags: [4]bool = @splat(false),
+        tool_flags: [4]bool = @splat(false),
+        fn stream(raw: ?*anyopaque, _: *ai.Ai, q: client.Ask, sink: client.Sink) ?client.Handle {
+            if (std.mem.eql(u8, q.system, ubi.naming) or std.mem.eql(u8, q.system, ubi.followups_system)) {
+                sink.done(sink.ctx, null);
+                return null;
+            }
+            const self: *@This() = @ptrCast(@alignCast(raw.?));
+            if (self.calls < self.web_flags.len) {
+                self.web_flags[self.calls] = q.web_search;
+                self.tool_flags[self.calls] = q.tools;
+            }
+            self.calls += 1;
+            if (q.web_search or q.tools) {
+                sink.done(sink.ctx, .{ .http = .{ .status = 400, .said = "unsupported" } });
+            } else {
+                sink.piece(sink.ctx, "Plain answer.");
+                sink.done(sink.ctx, null);
+            }
+            return null;
+        }
+    };
+    var mock: Mock = .{};
+    rig.ai.client = .{ .ctx = &mock, .stream = Mock.stream };
+    const a = try Assistant.create(rig.ai, null, false);
+    defer a.destroy();
+    a.send("Check tools", ai.ollama, "m");
+    try t.expectEqual(@as(u32, 3), mock.calls);
+    try t.expect(mock.web_flags[0] and mock.tool_flags[0]);
+    try t.expect(!mock.web_flags[1] and mock.tool_flags[1]);
+    try t.expect(!mock.web_flags[2] and !mock.tool_flags[2]);
+    try t.expect(rig.ai.isNoWebSearch(ai.ollama.id, "m"));
+    try t.expect(rig.ai.isNoTools(ai.ollama.id, "m"));
+    try t.expectEqualStrings("Plain answer.", a.chat.turns[0].answer);
+    try t.expect(a.chat.turns[0].failed == null);
+}
+
+test "Compact retries transient 503 and sets compact_error on exhaustion" {
+    var rig: Rig = undefined;
+    try rig.init(t.allocator);
+    defer rig.deinit();
+    const Mock = struct {
+        calls: u32 = 0,
+        fail_until: u32 = 0,
+        fn stream(raw: ?*anyopaque, _: *ai.Ai, _: client.Ask, sink: client.Sink) ?client.Handle {
+            const self: *@This() = @ptrCast(@alignCast(raw.?));
+            self.calls += 1;
+            if (self.calls <= self.fail_until) {
+                sink.done(sink.ctx, .{ .http = .{ .status = 503, .said = "busy" } });
+            } else {
+                sink.piece(sink.ctx, "Compacted OK");
+                sink.done(sink.ctx, null);
+            }
+            return null;
+        }
+    };
+    var mock: Mock = .{ .fail_until = 2 };
+    rig.ai.client = .{ .ctx = &mock, .stream = Mock.stream };
+
+    const a = try Assistant.create(rig.ai, null, false);
+    defer a.destroy();
+    seed(a, 5, &.{});
+    a.compactWith(ai.ollama, "m");
+    try t.expectEqual(@as(u32, 3), mock.calls);
+    try t.expect(!a.compacting);
+    try t.expect(a.compact_error == null);
+    try t.expectEqualStrings("Compacted OK", a.chat.summary.?);
+    try t.expectEqual(@as(?i64, 3), a.chat.compacted);
+
+    rig.prefs.set("ai_retries", 2);
+    mock = .{ .fail_until = 99 };
+    const b = try Assistant.create(rig.ai, null, false);
+    defer b.destroy();
+    seed(b, 5, &.{});
+    b.compactWith(ai.ollama, "m");
+    try t.expectEqual(@as(u32, 3), mock.calls);
+    try t.expect(!b.compacting);
+    try t.expect(b.compact_error != null);
+    try t.expect(b.chat.summary == null);
 }

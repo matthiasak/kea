@@ -31,6 +31,7 @@ pub const Live = struct {
     place: []u8,
     shot: bool = false,
     tools: std.ArrayList(cs.Used) = .empty,
+    status: ?[]u8 = null,
 };
 
 /// What a provider off this Mac is sent, shown before the first question goes.
@@ -64,6 +65,8 @@ pub const Assistant = struct {
     listing: bool = false,
     help_shown: bool = false,
     compacting: bool = false,
+    compact_status: ?[]u8 = null,
+    compact_error: ?[]u8 = null,
     waiting: ?[]u8 = null,
     task: ?*runs.Send = null,
     compactor: ?*runs.Compact = null,
@@ -92,6 +95,9 @@ pub const Assistant = struct {
     pub const adoptChat = more.adoptChat;
     pub const sessionInputs = more.sessionInputs;
     pub const recordInput = more.recordInput;
+    pub const setLiveStatus = more.setLiveStatus;
+    pub const setCompactStatus = more.setCompactStatus;
+    pub const setCompactError = more.setCompactError;
 
     pub fn create(m: *ai.Ai, browser: ?*Browser, shy: bool) !*Assistant {
         const self = try m.gpa.create(Assistant);
@@ -112,6 +118,8 @@ pub const Assistant = struct {
         self.clearNotice();
         if (self.waiting) |w| self.gpa.free(w);
         if (self.shot) |s| self.gpa.free(s);
+        if (self.compact_status) |s| self.gpa.free(s);
+        if (self.compact_error) |e| self.gpa.free(e);
         self.clearAttachments();
         self.attachments.deinit(self.gpa);
         self.draft.deinit(self.gpa);
@@ -147,6 +155,7 @@ pub const Assistant = struct {
         l.answer.deinit(self.gpa);
         for (l.tools.items) |u| self.gpa.free(u.said);
         l.tools.deinit(self.gpa);
+        if (l.status) |s| self.gpa.free(s);
         self.live = null;
     }
 
@@ -344,6 +353,7 @@ pub const Assistant = struct {
         self.clearLive();
         self.live = .{ .id = Uuid.random(), .question = q, .place = place, .shot = self.shot != null or self.attachments.items.len > 0 };
         const tab: ?*Tab = if (self.sharesPage()) self.active() else null;
+        self.setLiveStatus(if (tab != null or self.chat.pins.len > 0) "Reading page…" else "Thinking…");
         runs.Send.start(self, p, model, tab);
     }
 

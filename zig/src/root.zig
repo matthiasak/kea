@@ -48,6 +48,7 @@ pub const bookmarks_category = @import("data/bookmarks_category.zig");
 pub const bookmarks_bar = @import("chrome/bookmarks/bar.zig");
 pub const organize_auto = @import("ai/organize_auto.zig");
 pub const ai_client = @import("ai/client.zig");
+pub const ai_retry = @import("ai/retry.zig");
 pub const pdf_text = @import("ai/pdf_text.zig");
 pub const researcher = @import("ai/researcher.zig");
 pub const ai_core = @import("ai/ai.zig");

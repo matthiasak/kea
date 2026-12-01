@@ -227,7 +227,7 @@ pub fn reason(a: std.mem.Allocator, m: *const ai.Ai, code: i64, p: ai.Provider) 
 fn failed(a: std.mem.Allocator, m: *const ai.Ai, f: urlsession.Failure, p: ai.Provider) ?Failure {
     if (!f.url_error) return .unreadable;
     if (f.code == urlsession.cancelled) return null;
-    return .{ .@"unreachable" = reason(a, m, f.code, p) catch return .unreadable };
+    return .{ .@"unreachable" = .{ .why = reason(a, m, f.code, p) catch return .unreadable, .code = f.code } };
 }
 
 // MARK: - asking

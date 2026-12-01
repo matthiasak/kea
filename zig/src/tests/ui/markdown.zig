@@ -355,3 +355,101 @@ test "list and quote items with inline math re-wrap within narrowed container" {
         else => {},
     };
 }
+
+fn expectValidSlice(s: []const u8) !void {
+    try t.expect(std.unicode.utf8ValidateSlice(s));
+    try t.expect(std.mem.indexOfScalar(u8, s, 0xFF) == null);
+}
+
+test "markdown view caches survive source buffer poison and free across inlines, math, and headings" {
+    const src =
+        \\# Heading Alpha
+        \\
+        \\## Heading Beta
+        \\
+        \\| Key | Value |
+        \\|---|---|
+        \\| Prime | Zeta |
+        \\
+        \\See [Docs](https://example.com/docs) and $\alpha + \beta = 1$ with **bold** and `code`.
+    ;
+
+    var f: Fixture = undefined;
+    try f.init(t.allocator, .{ .width = 560, .height = 480 });
+    defer f.deinit();
+
+    const md1 = try t.allocator.dupe(u8, src);
+    var md1_freed = false;
+    defer if (!md1_freed) t.allocator.free(md1);
+
+    var answer: Answer = .{ .b = f.browser, .text = md1, .o = .{ .cache = true } };
+    defer answer.st.deinit(t.allocator);
+    answer.show(&f);
+    f.tester.settle(0.2);
+
+    for ([_][]const u8{ "Heading Alpha", "Heading Beta", "Prime", "Zeta" }) |want| {
+        try t.expect(f.tester.hasText(want));
+    }
+    try t.expect(f.tester.containsText("Docs"));
+    for (f.tester.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| try t.expect(!std.mem.eql(u8, tx.str, "?")),
+        else => {},
+    };
+
+    @memset(md1, 0xFF);
+    t.allocator.free(md1);
+    md1_freed = true;
+
+    const md2 = try t.allocator.dupe(u8, src);
+    defer t.allocator.free(md2);
+    answer.text = md2;
+    f.tester.frame();
+    f.tester.frame();
+
+    for ([_][]const u8{ "Heading Alpha", "Heading Beta", "Key", "Value", "Prime", "Zeta" }) |want| {
+        try t.expect(f.tester.hasText(want));
+    }
+
+    var docs_rect: ?ui.Rect = null;
+    var docs_prefix: []const u8 = "";
+    for (f.tester.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| {
+            try t.expect(!std.mem.eql(u8, tx.str, "?"));
+            try t.expect(std.unicode.utf8ValidateSlice(tx.str));
+            if (std.mem.indexOf(u8, tx.str, "Docs")) |idx| {
+                docs_rect = n.rect;
+                docs_prefix = tx.str[0..idx];
+            }
+        },
+        else => {},
+    };
+
+    var inl_it = answer.st.inlines_cache.valueIterator();
+    while (inl_it.next()) |sh| {
+        for (sh.links) |lk| try expectValidSlice(lk.url);
+        for (sh.maths) |m| {
+            try expectValidSlice(m.tex);
+            try expectValidSlice(m.raw);
+        }
+        for (sh.wraps) |w| {
+            try expectValidSlice(w.open);
+            try expectValidSlice(w.close);
+        }
+    }
+
+    var math_it = answer.st.math_cache.valueIterator();
+    while (math_it.next()) |box| {
+        for (box.ops) |op| switch (op) {
+            .glyphs => |g| try expectValidSlice(g.str),
+            else => {},
+        };
+    }
+
+    const rect = docs_rect orelse return error.NoLink;
+    const tabs = f.browser.tabs.items.len;
+    const before = f.tester.text.width(docs_prefix, .{ .size = 13 });
+    const label = f.tester.text.width("Docs", .{ .size = 13 });
+    f.tester.click(rect.x + before + label / 2, rect.y + rect.h / 2);
+    try t.expectEqual(tabs + 1, f.browser.tabs.items.len);
+    try t.expectEqualStrings("https://example.com/docs", f.browser.activeTab().?.url());
+}

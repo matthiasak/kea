@@ -8,6 +8,7 @@ const Browser = @import("../model/browser.zig").Browser;
 const Palette = @import("../design/palette.zig").Palette;
 const controls = @import("../chrome/controls.zig");
 const plate = @import("../chrome/controls_plate.zig");
+const spinner = @import("../chrome/spinner.zig").spinner;
 const Turn = @import("../data/chats_store.zig").Turn;
 const Assistant = @import("assistant.zig").Assistant;
 const folded = @import("assistant_more.zig").folded;
@@ -51,6 +52,7 @@ pub fn conversation(b: *Browser, c: *ui.Context, p: *const Palette, a: *Assistan
     }
     for (a.chat.turns[fold..]) |t| turnView(b, c, p, a, st, todo, t, z, 1);
     if (a.liveTurn()) |t| _ = turnViewBox(b, c, p, a, st, todo, t, z, 1);
+    compactBanner(c, p, a, todo, z);
 }
 
 /// "Ask anything." over the composer, always: the starters while the chat
@@ -173,6 +175,26 @@ fn caution(c: *ui.Context, p: *const Palette, text: []const u8, z: f32) void {
     hug(c, text, .{ .size = 11.5 * z, .color = p.muted });
 }
 
+fn compactBanner(c: *ui.Context, p: *const Palette, a: *const Assistant, todo: *Do, z: f32) void {
+    if (a.compacting) {
+        ui.row(c, .{ .gap = 8, .width = .fill, .padding = .xy(10, 8), .radius = 8, .background = p.wash, .align_items = .center });
+        defer ui.end(c);
+        spinner(c);
+        ui.text(c, a.compact_status orelse "Compacting…", .{ .size = 12 * z, .color = p.muted, .truncate = .ellipsis });
+        _ = c.leaf(.{ .grow = 1, .min_width = 0 }, .none, null);
+        if (controls.pill(c, p, "Stop", .{}).clicked) todo.* = .stop;
+    } else if (a.compact_error) |err| {
+        ui.row(c, .{ .gap = 8, .width = .fill, .padding = .xy(10, 8), .radius = 8, .background = p.wash, .border = p.red.alpha(0.35), .align_items = .center });
+        defer ui.end(c);
+        ui.icon(c, "exclamationmark.triangle", .{ .size = 11 * z, .weight = .medium, .color = p.red });
+        ui.column(c, .{ .grow = 1, .min_width = 0 });
+        ui.text(c, err, .{ .size = 12 * z, .color = p.ink, .wrap = true });
+        ui.end(c);
+        if (controls.pill(c, p, "Dismiss", .{}).clicked) todo.* = .dismiss_compact_error;
+        if (controls.pill(c, p, "Retry", .{}).clicked) todo.* = .retry_compact;
+    }
+}
+
 fn noticeCard(c: *ui.Context, p: *const Palette, a: *Assistant, n: @import("assistant.zig").Notice, todo: *Do, z: f32) void {
     ui.column(c, .{ .gap = 10, .padding = .all(12), .radius = 10, .background = p.wash.alpha(0.6) });
     defer ui.end(c);
@@ -244,6 +266,7 @@ pub fn virtualConversation(b: *Browser, c: *ui.Context, p: *const Palette, a: *A
         if (c.rects.get(st.live_box)) |r| st.live_height = r.h;
         total_h += 22 + if (st.live_height > 0) st.live_height else estimateTurnHeight(lt, z);
     } else st.live_height = 0;
+    if (a.compacting or a.compact_error != null) total_h += 22 + 48 * z;
 
     const vh = if (sc_rect) |r| r.h else c.size.h;
     const raw_scroll = c.scroll.get(scroll_id) orelse 0;
@@ -266,6 +289,7 @@ pub fn virtualConversation(b: *Browser, c: *ui.Context, p: *const Palette, a: *A
     if (a.liveTurn()) |lt| {
         st.live_box = turnViewBox(b, c, p, a, st, todo, lt, z, 1.0);
     }
+    compactBanner(c, p, a, todo, z);
 }
 
 fn turnViewBox(b: *Browser, c: *ui.Context, p: *const Palette, a: *const Assistant, st: *State, todo: *Do, t: Turn, z: f32, opacity: f32) u64 {
@@ -301,12 +325,24 @@ fn turnViewBox(b: *Browser, c: *ui.Context, p: *const Palette, a: *const Assista
         ui.end(c);
     }
     if (t.answer.len == 0 and !t.done) {
-        _ = c.open(.{ .pulse = .{ .period = 1.2, .scale_amp = 0.05, .alpha_low = 0.35 } }, null);
-        ui.text(c, "…", .{ .size = 13 * z, .color = p.faint });
-        c.end();
+        ui.row(c, .{ .gap = 8, .align_items = .center });
+        spinner(c);
+        const status = if (a.live) |l| (l.status orelse "Thinking…") else "Thinking…";
+        ui.text(c, status, .{ .size = 12 * z, .color = p.muted, .truncate = .ellipsis });
+        ui.end(c);
     }
     if (t.answer.len > 0) markdown_view.answer(b, c, p, &st.answers, t.answer, .{ .zoom = z, .cache = t.done, .stream_id = if (t.done) null else box_id });
-    if (t.failed) |failed| ui.text(c, failed, .{ .size = 12 * z, .color = p.muted, .wrap = true });
+    if (t.failed) |failed| {
+        ui.row(c, .{ .gap = 8, .width = .fill, .padding = .xy(10, 8), .radius = 8, .background = p.wash, .border = p.red.alpha(0.35), .align_items = .center });
+        ui.icon(c, "exclamationmark.triangle", .{ .size = 11 * z, .weight = .medium, .color = p.red });
+        ui.column(c, .{ .grow = 1, .min_width = 0 });
+        ui.text(c, failed, .{ .size = 12 * z, .color = p.ink, .wrap = true });
+        ui.end(c);
+        if (t.done and !a.busy() and !a.compacting and a.notice == null) {
+            if (controls.pill(c, p, "Retry", .{}).clicked) todo.* = .{ .retry = t.id };
+        }
+        ui.end(c);
+    }
     if (t.strays.len > 0) {
         const joined = std.mem.join(c.alloc(), ", ", t.strays) catch "";
         caution(c, p, c.print("Not in the pages shared: {s}", .{joined}), z);
@@ -314,7 +350,7 @@ fn turnViewBox(b: *Browser, c: *ui.Context, p: *const Palette, a: *const Assista
     ui.row(c, .{ .width = .fill, .gap = 6, .align_items = .center });
     ui.text(c, c.print("AI — may be wrong · {s}", .{t.place}), .{ .size = 10.5 * z, .color = p.muted, .truncate = .ellipsis });
     _ = c.leaf(.{ .grow = 1, .min_width = 0 }, .none, null);
-    if (t.done and !a.busy() and !a.compacting and a.notice == null and actionPill(c, p, "arrow.clockwise", "Retry", z).clicked) todo.* = .{ .retry = t.id };
+    if (t.done and t.failed == null and !a.busy() and !a.compacting and a.notice == null and actionPill(c, p, "arrow.clockwise", "Retry", z).clicked) todo.* = .{ .retry = t.id };
     // The Markdown as written, not the HTML made from it.
     if (t.done and t.answer.len > 0) copyPill(b, c, p, st, box_id ^ 0x41, t.answer, z);
     ui.end(c);

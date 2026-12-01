@@ -22,91 +22,7 @@ const Assistant = assistant_mod.Assistant;
 const Uuid = json.Uuid;
 const A = std.mem.Allocator;
 
-/// One answer asked for and read in, up to `most` characters; `on_end`
-/// once it finished, failed, was cut at `most`, or was dropped by
-/// `on_piece` — never after `cancel`.
-pub const Asking = struct {
-    gpa: A,
-    owner: *anyopaque,
-    /// False: the owner has no use for it any more (dropped).
-    on_piece: ?*const fn (*anyopaque, []const u8) bool = null,
-    on_tool: ?*const fn (*anyopaque, sse.ToolEvent) void = null,
-    on_end: *const fn (*anyopaque) void,
-    most: usize,
-    /// `most` counts UTF-8 bytes rather than characters.
-    count_bytes: bool = false,
-    handle: ?client.Handle = null,
-    starting: bool = false,
-    over: bool = false,
-    dropped: bool = false,
-    /// Why it failed, on `gpa`; null when it finished.
-    failure: ?[]u8 = null,
-    http_status: ?i64 = null,
-    text: std.ArrayList(u8) = .empty,
-    chars: usize = 0,
-
-    pub fn deinit(s: *Asking) void {
-        if (s.failure) |f| s.gpa.free(f);
-        s.text.deinit(s.gpa);
-    }
-
-    /// The tail call of whoever starts it: `on_end` may free the owner.
-    pub fn begin(s: *Asking, m: *ai.Ai, q: client.Ask) void {
-        s.starting = true;
-        const h = client.stream(m, q, .{ .ctx = s, .piece = piece, .tool = if (s.on_tool != null) tool else null, .done = done });
-        s.starting = false;
-        if (s.over) {
-            if (h) |x| x.cancel();
-            return s.on_end(s.owner);
-        }
-        s.handle = h;
-    }
-
-    pub fn cancel(s: *Asking) void {
-        if (s.over) return;
-        s.over = true;
-        if (s.handle) |h| h.cancel();
-        s.handle = null;
-    }
-
-    fn piece(raw: *anyopaque, text: []const u8) void {
-        const s: *Asking = @ptrCast(@alignCast(raw));
-        if (s.over) return;
-        s.text.appendSlice(s.gpa, text) catch {};
-        s.chars += if (s.count_bytes) text.len else std.unicode.utf8CountCodepoints(text) catch text.len;
-        if (s.on_piece) |f| if (!f(s.owner, text)) {
-            s.dropped = true;
-            return s.cut();
-        };
-        if (s.chars > s.most) s.cut();
-    }
-
-    fn tool(raw: *anyopaque, ev: sse.ToolEvent) void {
-        const s: *Asking = @ptrCast(@alignCast(raw));
-        if (s.over) return;
-        if (s.on_tool) |f| f(s.owner, ev);
-    }
-
-    /// Read as far as it went: the stream stopped, the answer kept.
-    fn cut(s: *Asking) void {
-        s.over = true;
-        if (s.handle) |h| h.cancel();
-        s.handle = null;
-        if (!s.starting) s.on_end(s.owner);
-    }
-
-    fn done(raw: *anyopaque, f: ?client.Failure) void {
-        const s: *Asking = @ptrCast(@alignCast(raw));
-        if (s.over) return;
-        s.over = true;
-        s.handle = null;
-        if (f) |x| {
-            if (x == .http) s.http_status = x.http.status;
-            s.failure = x.describe(s.gpa) catch s.gpa.dupe(u8, "") catch null;
-        }
-        if (!s.starting) s.on_end(s.owner);
-    }
-};
+pub const Asking = @import("retry.zig").Asking;
 
 pub const Phase = enum { reading, keying, streaming, tooling };
 
@@ -145,7 +61,7 @@ pub const Send = struct {
     /// The question already live on `self`; `tab` the page shared with it.
     pub fn start(self: *Assistant, p: ai.Provider, model: []const u8, tab: ?*Tab) void {
         const r = self.gpa.create(Send) catch return self.finish(self.live.?.id, "", &.{});
-        r.* = .{ .gpa = self.gpa, .m = self.m, .kea = if (self.browser) |b| b.kea else null, .serial = self.serial, .id = self.live.?.id, .arena = .init(self.gpa), .provider = undefined, .model = undefined, .question = undefined, .recap = null, .earlier = &.{}, .pins = &.{}, .asking = .{ .gpa = self.gpa, .owner = r, .on_piece = arrived, .on_tool = @import("assistant_tools.zig").onTool, .on_end = ended, .most = Assistant.longest } };
+        r.* = .{ .gpa = self.gpa, .m = self.m, .kea = if (self.browser) |b| b.kea else null, .serial = self.serial, .id = self.live.?.id, .arena = .init(self.gpa), .provider = undefined, .model = undefined, .question = undefined, .recap = null, .earlier = &.{}, .pins = &.{}, .asking = .{ .gpa = self.gpa, .owner = r, .on_piece = arrived, .on_tool = @import("assistant_tools.zig").onTool, .on_retry = retrying, .on_end = ended, .most = Assistant.longest } };
         const a = r.arena.allocator();
         r.setUp(self, a, p, model) catch {
             r.free();
@@ -294,10 +210,23 @@ pub const Send = struct {
         r.release();
     }
 
+    fn retrying(raw: *anyopaque, attempt: u32, max: u32, _: []const u8) void {
+        const r: *Send = @ptrCast(@alignCast(raw));
+        r.round.pending.clearRetainingCapacity();
+        if (r.owner()) |self| {
+            self.live.?.answer.clearRetainingCapacity();
+            var buf: [64]u8 = undefined;
+            const msg = std.fmt.bufPrint(&buf, "Retrying ({d}/{d})…", .{ attempt, max }) catch "Retrying…";
+            self.setLiveStatus(msg);
+            self.changed();
+        }
+    }
+
     fn arrived(raw: *anyopaque, text: []const u8) bool {
         const r: *Send = @ptrCast(@alignCast(raw));
         const self = r.owner() orelse return false;
         const l = &self.live.?;
+        if (text.len > 0 and l.status != null) self.setLiveStatus(null);
         l.answer.appendSlice(self.gpa, text) catch {};
         self.changed();
         return true;
@@ -396,8 +325,11 @@ pub const Compact = struct {
     asking: Asking,
 
     pub fn start(self: *Assistant, p: ai.Provider, model: []const u8, from: usize, end: usize) void {
-        const r = self.gpa.create(Compact) catch return self.announce("Couldn't compact");
-        r.* = .{ .gpa = self.gpa, .m = self.m, .serial = self.serial, .run = self.compact_run, .chat_id = self.chat.id, .arena = .init(self.gpa), .provider = undefined, .model = undefined, .turns = &.{}, .summary = null, .idx = from, .end = end, .step = @max(1, ubi.remembered(p)), .asking = undefined };
+        const r = self.gpa.create(Compact) catch {
+            self.compacting = false;
+            return self.announce("Couldn't compact");
+        };
+        r.* = .{ .gpa = self.gpa, .m = self.m, .serial = self.serial, .run = self.compact_run, .chat_id = self.chat.id, .arena = .init(self.gpa), .provider = undefined, .model = undefined, .turns = &.{}, .summary = null, .idx = from, .end = end, .step = @max(1, ubi.remembered(p)), .asking = .{ .gpa = self.gpa, .owner = r, .on_retry = retrying, .validate = validSummary, .on_end = ended, .most = 12_000 } };
         const a = r.arena.allocator();
         r.setUp(self, a, p, model, from) catch {
             r.free();
@@ -405,6 +337,8 @@ pub const Compact = struct {
             return;
         };
         self.compactor = r;
+        self.setCompactStatus("Compacting…");
+        self.changed();
         r.batch();
     }
 
@@ -417,7 +351,7 @@ pub const Compact = struct {
 
     fn free(r: *Compact) void {
         if (r.key) |k| r.gpa.free(k);
-        if (r.phase == .streaming) r.asking.deinit();
+        r.asking.deinit();
         r.arena.deinit();
         r.gpa.destroy(r);
     }
@@ -433,7 +367,10 @@ pub const Compact = struct {
     /// Done, failed or stopped: the assistant is no longer compacting.
     fn finish(r: *Compact) void {
         if (r.m.assistant(r.serial)) |self| {
-            if (self.compact_run == r.run) self.compacting = false;
+            if (self.compact_run == r.run) {
+                self.compacting = false;
+                self.setCompactStatus(null);
+            }
             if (self.compactor == r) self.compactor = null;
             self.changed();
         }
@@ -442,6 +379,7 @@ pub const Compact = struct {
 
     fn batch(r: *Compact) void {
         if (r.idx >= r.end) return r.finish();
+        if (r.m.assistant(r.serial)) |self| if (self.compact_run == r.run) self.setCompactStatus("Compacting…");
         r.next = @min(r.idx + r.step, r.end);
         r.phase = .keying;
         if (r.provider.takesKey()) return r.m.keys.key(r.m, r.provider, r, keyed);
@@ -454,13 +392,28 @@ pub const Compact = struct {
         r.key = key;
         if (r.dead) return r.free();
         const msgs = compactMessages(r.arena.allocator(), r.summary, r.turns[r.idx..r.next]) catch return r.failed("The provider's answer couldn't be read.");
-        r.asking = .{ .gpa = r.gpa, .owner = r, .on_end = ended, .most = 12_000 };
+        r.asking.reset();
         r.phase = .streaming;
         r.asking.begin(r.m, .{ .provider = r.provider, .model = r.model, .system = ubi.compacting, .messages = msgs, .key = r.key, .max_tokens = 2048, .thinking = 1024 });
     }
 
+    fn validSummary(_: *anyopaque, text: []const u8) bool {
+        return std.mem.trim(u8, text, " \t\r\n").len > 0;
+    }
+
+    fn retrying(raw: *anyopaque, attempt: u32, max: u32, _: []const u8) void {
+        const r: *Compact = @ptrCast(@alignCast(raw));
+        if (r.m.assistant(r.serial)) |self| if (self.compact_run == r.run) {
+            var buf: [64]u8 = undefined;
+            const msg = std.fmt.bufPrint(&buf, "Compacting · Retrying ({d}/{d})…", .{ attempt, max }) catch "Compacting · Retrying…";
+            self.setCompactStatus(msg);
+            self.changed();
+        };
+    }
+
     fn failed(r: *Compact, why: []const u8) void {
         if (r.m.assistant(r.serial)) |self| {
+            if (self.compact_run == r.run) self.setCompactError(why);
             var buf: [512]u8 = undefined;
             self.announce(std.fmt.bufPrint(&buf, "Couldn't compact: {s}", .{why}) catch "Couldn't compact");
         }
@@ -469,23 +422,11 @@ pub const Compact = struct {
 
     fn ended(raw: *anyopaque) void {
         const r: *Compact = @ptrCast(@alignCast(raw));
-        if (r.asking.failure) |f| {
-            var buf: [512]u8 = undefined;
-            const why = buf[0..@min(f.len, buf.len)];
-            @memcpy(why, f[0..why.len]);
-            r.asking.deinit();
-            r.phase = .keying;
-            return r.failed(why);
-        }
-        const text = std.mem.trim(u8, r.asking.text.items, " \t\r\n");
-        if (text.len == 0) {
-            r.asking.deinit();
-            r.phase = .keying;
-            return r.failed("The provider's answer couldn't be read.");
-        }
-        r.summary = r.arena.allocator().dupe(u8, text) catch null;
-        r.asking.deinit();
         r.phase = .keying;
+        if (r.asking.failure) |f| return r.failed(f);
+        const text = std.mem.trim(u8, r.asking.text.items, " \t\r\n");
+        if (text.len == 0) return r.failed("The provider's answer couldn't be read.");
+        r.summary = r.arena.allocator().dupe(u8, text) catch null;
         const Fold = struct { summary: []const u8, upto: usize };
         const fold: Fold = .{ .summary = r.summary orelse "", .upto = r.next };
         const f = struct {

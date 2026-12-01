@@ -16,6 +16,9 @@ const client = @import("client.zig");
 const Assistant = @import("assistant.zig").Assistant;
 const Browser = @import("../model/browser.zig").Browser;
 
+pub const request_timeout_s: f64 = 180;
+pub const resource_timeout_s: f64 = 600;
+
 /// How requests are written.
 pub const Wire = enum { openAI, anthropic, gemini };
 
@@ -102,6 +105,8 @@ pub const Ai = struct {
     open_settings: ?*const fn (b: *Browser) void = null,
     no_tools: std.StringHashMapUnmanaged(void) = .empty,
     auto_jobs: std.ArrayList(*anyopaque) = .empty,
+    retry_delay_ms: ?u64 = null,
+    auto_failed: std.AutoHashMapUnmanaged([16]u8, []u8) = .empty,
     on_bookmarks_changed: ?*const fn (ctx: *anyopaque) void = null,
     on_bookmarks_ctx: ?*anyopaque = null,
 
@@ -121,7 +126,7 @@ pub const Ai = struct {
 
     /// Every assistant is destroyed first (their windows close before this).
     pub fn destroy(self: *Ai) void {
-        @import("organize_auto.zig").cancelAll(self);
+        @import("organize_auto.zig").deinit(self);
         self.auto_jobs.deinit(self.gpa);
         if (self.session) |s| s.destroy();
         self.assistants.deinit(self.gpa);
@@ -143,7 +148,7 @@ pub const Ai = struct {
 
     /// AIClient's session: ephemeral, nothing kept, no redirect followed.
     pub fn sessionFor(self: *Ai) ?*urlsession.Session {
-        if (self.session == null) self.session = urlsession.Session.create(self.gpa, .{ .request_timeout = 60, .resource_timeout = 300, .strict = true }) catch null;
+        if (self.session == null) self.session = urlsession.Session.create(self.gpa, .{ .request_timeout = request_timeout_s, .resource_timeout = resource_timeout_s, .strict = true }) catch null;
         return self.session;
     }
 
@@ -239,4 +244,5 @@ fn has(list: []const []const u8, s: []const u8) bool {
 test {
     _ = @import("ai_tests.zig");
     _ = @import("organize_auto.zig");
+    _ = @import("retry.zig");
 }

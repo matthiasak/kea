@@ -316,6 +316,7 @@ pub const Organizing = struct {
     dead: bool = false,
     ctx: *anyopaque,
     then: *const fn (*anyopaque, Outcome) void,
+    on_status: ?*const fn (*anyopaque, []const u8) void = null,
     /// The caller's hold on it, emptied when it is let go (`picks.organizeTask`).
     slot: ?*?*Organizing,
     asking: Asking,
@@ -363,6 +364,23 @@ pub const Organizing = struct {
         then(ctx, out);
     }
 
+    fn validReply(raw: *anyopaque, text: []const u8) bool {
+        if (text.len == 0) return false;
+        const o: *Organizing = @ptrCast(@alignCast(raw));
+        const p = (proposal(o.gpa, text, o.base, o.list, "") catch return false) orelse return false;
+        p.destroy();
+        return true;
+    }
+
+    fn retrying(raw: *anyopaque, attempt: u32, max: u32, _: []const u8) void {
+        const o: *Organizing = @ptrCast(@alignCast(raw));
+        if (o.dead) return;
+        const cb = o.on_status orelse return;
+        var buf: [160]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Retrying {s} ({d}/{d})\u{2026}", .{ o.provider.name, attempt, max }) catch return;
+        cb(o.ctx, msg);
+    }
+
     fn ended(raw: *anyopaque) void {
         const o: *Organizing = @ptrCast(@alignCast(raw));
         if (o.asking.failure) |f| return o.end(.{ .says = f });
@@ -382,8 +400,12 @@ pub const Organizing = struct {
 /// on the main thread. `slot` holds the run while it can be cancelled, and
 /// is emptied when it ends — maybe before this returns.
 pub fn ask(m: *ai.Ai, roots: []const Bookmark, instruction: []const u8, p: ai.Provider, model: []const u8, ctx: *anyopaque, then: *const fn (*anyopaque, Outcome) void, slot: *?*Organizing) void {
+    askWithStatus(m, roots, instruction, p, model, ctx, then, slot, null);
+}
+
+pub fn askWithStatus(m: *ai.Ai, roots: []const Bookmark, instruction: []const u8, p: ai.Provider, model: []const u8, ctx: *anyopaque, then: *const fn (*anyopaque, Outcome) void, slot: *?*Organizing, on_status: ?*const fn (*anyopaque, []const u8) void) void {
     const o = m.gpa.create(Organizing) catch return then(ctx, .{ .says = "The provider's answer couldn't be read." });
-    o.* = .{ .gpa = m.gpa, .m = m, .arena = .init(m.gpa), .provider = undefined, .model = undefined, .base = undefined, .list = undefined, .system = undefined, .opening = undefined, .ctx = ctx, .then = then, .slot = slot, .asking = .{ .gpa = m.gpa, .owner = o, .on_end = Organizing.ended, .most = 300_000, .count_bytes = true } };
+    o.* = .{ .gpa = m.gpa, .m = m, .arena = .init(m.gpa), .provider = undefined, .model = undefined, .base = undefined, .list = undefined, .system = undefined, .opening = undefined, .ctx = ctx, .then = then, .on_status = on_status, .slot = slot, .asking = .{ .gpa = m.gpa, .owner = o, .on_retry = Organizing.retrying, .validate = Organizing.validReply, .on_end = Organizing.ended, .most = 300_000, .count_bytes = true } };
     slot.* = o;
     setUp(o, roots, instruction, p, model) catch return o.end(.{ .says = "The provider's answer couldn't be read." });
     if (p.takesKey()) m.keys.key(m, o.provider, o, Organizing.keyed) else Organizing.keyed(o, null);

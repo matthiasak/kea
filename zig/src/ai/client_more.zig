@@ -85,7 +85,7 @@ fn traded(ctx: *anyopaque, w: *Whole, f: ?urlsession.Failure) void {
     const a = arena.allocator();
     if (f) |x| {
         if (!x.url_error) return then(ctx, .{ .failed = .unreadable });
-        return then(ctx, .{ .failed = .{ .@"unreachable" = client.reason(a, m, x.code, ai.openRouter) catch "" } });
+        return then(ctx, .{ .failed = .{ .@"unreachable" = .{ .why = client.reason(a, m, x.code, ai.openRouter) catch "", .code = x.code } } });
     }
     if (w.status <= 0) return then(ctx, .{ .failed = .unreadable });
     if (w.status < 200 or w.status >= 300) return then(ctx, .{ .failed = .{ .http = .{ .status = w.status, .said = sse.said(a, w.body.items, null) } } });

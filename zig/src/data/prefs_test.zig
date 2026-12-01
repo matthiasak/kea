@@ -45,6 +45,7 @@ const swift_defaults = .{
     .{ "ai.thinking", "ai_thinking", true },
     .{ "ai.effort", "ai_effort", prefs.AiEffort.high },
     .{ "ai.researcher", "ai_researcher", true },
+    .{ "ai.retries", "ai_retries", @as(f64, 10) },
     .{ "ai.server", "ai_server", "http://127.0.0.1:8080/v1/" },
     .{ "commandbar", "command_bar", false },
     .{ "swipe.history", "holds_history", false },
@@ -204,4 +205,39 @@ test "prefs setters write through" {
     p.set("ai_provider", null);
     try testing.expect(!store.hasKey("ai.side"));
     try testing.expect(!store.hasKey("ai.provider"));
+}
+
+test "ai_retries default, persistence round-trip, and clamping" {
+    const gpa = testing.allocator;
+    var t = try Temp.init(gpa);
+    defer t.deinit(gpa);
+    var store = try Store.init(gpa, t.root, t.suite);
+    defer store.deinit();
+
+    var p = Prefs.init(gpa, &store, .{ .testing = true });
+    defer p.deinit();
+    try testing.expectEqual(@as(f64, 10), p.ai_retries);
+    try testing.expectEqual(@as(u32, 10), p.aiRetryLimit());
+
+    // Persistence round-trip through Store + fresh Prefs.init.
+    p.set("ai_retries", 4);
+    var q = Prefs.init(gpa, &store, .{ .testing = true });
+    defer q.deinit();
+    try testing.expectEqual(@as(f64, 4), q.ai_retries);
+    try testing.expectEqual(@as(u32, 4), q.aiRetryLimit());
+
+    // Clamping on both live accessor and fresh Prefs.init (-5 -> 0, 99 -> 20).
+    p.set("ai_retries", -5);
+    try testing.expectEqual(@as(u32, 0), p.aiRetryLimit());
+    var low = Prefs.init(gpa, &store, .{ .testing = true });
+    defer low.deinit();
+    try testing.expectEqual(@as(f64, 0), low.ai_retries);
+    try testing.expectEqual(@as(u32, 0), low.aiRetryLimit());
+
+    p.set("ai_retries", 99);
+    try testing.expectEqual(@as(u32, 20), p.aiRetryLimit());
+    var high = Prefs.init(gpa, &store, .{ .testing = true });
+    defer high.deinit();
+    try testing.expectEqual(@as(f64, 20), high.ai_retries);
+    try testing.expectEqual(@as(u32, 20), high.aiRetryLimit());
 }

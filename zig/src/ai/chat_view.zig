@@ -135,6 +135,8 @@ pub const Do = union(enum) {
     retry: Uuid,
     /// The question edited, asked again in its place (on the frame's arena).
     edit_retry: struct { id: Uuid, question: []const u8 },
+    retry_compact,
+    dismiss_compact_error,
 };
 
 /// The panel, `width` wide in its column (null: let out or popped).
@@ -312,6 +314,8 @@ fn apply(b: *Browser, a: *Assistant, todo: Do, roomy: bool) void {
         .stop => a.stop(),
         .retry => |id| a.retry(id),
         .edit_retry => |er| a.editAndRetry(er.id, er.question),
+        .retry_compact => a.compact(),
+        .dismiss_compact_error => a.setCompactError(null),
     }
     redraw(b);
 }

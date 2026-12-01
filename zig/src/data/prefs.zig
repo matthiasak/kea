@@ -137,6 +137,7 @@ pub const keys = .{
     .ai_thinking = "ai.thinking",
     .ai_effort = "ai.effort",
     .ai_researcher = "ai.researcher",
+    .ai_retries = "ai.retries",
     .ai_provider = "ai.provider",
     .ai_server = "ai.server",
     .split_view = "splitView",
@@ -235,6 +236,7 @@ pub const Prefs = struct {
     ai_thinking: bool = true,
     ai_effort: AiEffort = .high,
     ai_researcher: bool = true,
+    ai_retries: f64 = 10,
     ai_provider: ?[]u8 = null,
     ai_server: []u8 = &.{},
     /// `ai.models`: provider id → model, where it isn't the default.
@@ -290,6 +292,7 @@ pub const Prefs = struct {
         @import("../web/substitutions.zig").register(&p);
         p.chat_zoom = std.math.clamp(p.chat_zoom, 0.5, 2);
         p.reader_size = std.math.clamp(p.reader_size, 14, 26);
+        p.ai_retries = std.math.clamp(@round(p.ai_retries), 0, 20);
         inline for (.{ "mind.model", "mind.effort", "mind.acting", "mind.width", "mind.open" }) |k| store.remove(k);
         return p;
     }
@@ -339,6 +342,10 @@ pub const Prefs = struct {
         const fresh = keywords_file.load(self.gpa, self.store) catch return;
         keywords_file.freeList(self.gpa, self.keywords);
         self.keywords = fresh;
+    }
+
+    pub fn aiRetryLimit(self: *const Prefs) u32 {
+        return @intFromFloat(std.math.clamp(@round(self.ai_retries), 0, 20));
     }
 
     /// `aiModel(for:)`: the chosen model, else the provider's `suggested`.

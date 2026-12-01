@@ -228,7 +228,7 @@ test "shift-cmd-B auto-categorizes into neighbor category while preserving live 
     f.tester.typeText("BPC-157 Guide");
     f.tester.settle(0.2);
     const sink = pending.sink orelse return error.MissingPendingSink;
-    sink.piece(sink.ctx, "{\"category\":\"Peptides & Longevity\",\"after_category\":\"Health & Supplements\",\"before_category\":null,\"before_item\":null}");
+    sink.piece(sink.ctx, "{\"category\":\"Peptides & Longevity\",\"after_category\":\"Health & Supplements\",\"before_category\":null}");
     sink.done(sink.ctx, null);
     f.tester.settle(0.3);
     const bm = b.bookmarks.bookmarkFor("https://peptides.example/bpc") orelse return error.NotKept;
@@ -239,4 +239,180 @@ test "shift-cmd-B auto-categorizes into neighbor category while preserving live 
     try std.testing.expectEqualStrings("BPC-157 Guide", b.bookmarks.roots[1].title);
     try std.testing.expectEqualStrings("Zillow", b.bookmarks.roots[2].title);
     try std.testing.expect(f.tester.hasText("Peptides & Longevity"));
+}
+
+test "BookmarkCard and sidebar show retrying state for auto-categorize and cancel cleanly" {
+    const client = app.ai_client;
+    const Fail503 = struct {
+        fn stream(_: ?*anyopaque, _: *app.ai_core.Ai, _: client.Ask, sink: client.Sink) ?client.Handle {
+            sink.done(sink.ctx, .{ .http = .{ .status = 503, .said = "Service Unavailable" } });
+            return null;
+        }
+    };
+    var f: Fixture = undefined;
+    try f.init(gpa, .{ .sidebar = true });
+    defer f.deinit();
+    const b = f.browser;
+    const m = b.kea.ai;
+    m.client = .{ .ctx = null, .stream = Fail503.stream };
+    m.prefs.set("ai", true);
+    m.prefs.set("ai_provider", "ollama");
+    m.prefs.setAIModel("m", "ollama");
+    b.prefs.set("bookmarks_auto_sort", true);
+    b.prefs.set("bookmarks_sidebar", true);
+    m.retry_delay_ms = 5000;
+    defer m.retry_delay_ms = null;
+    const tab = b.activeTab().?;
+    tab.own(&tab.address, "https://systems.example/kernel");
+    tab.setTitle("Kernel Notes");
+    f.tester.settle(0.5);
+    try std.testing.expect(f.press("B", 11, .{ .cmd = true, .shift = true }));
+    f.tester.advance(0.2);
+    try std.testing.expect(b.overlay != null and b.overlay.? == .bookmark_card);
+    try std.testing.expect(f.tester.hasText("Retrying (1/10)\u{2026}"));
+    // Dismiss card and confirm the bookmarks sidebar also shows the retrying state.
+    _ = f.press("\x1b", 53, .{});
+    f.tester.advance(0.2);
+    try std.testing.expect(b.overlay == null);
+    try std.testing.expect(f.tester.hasText("Retrying (1/10)\u{2026}"));
+}
+
+test "BookmarkCard shows Retry button when auto-categorize fails and Retry categorizes bookmark" {
+    const client = app.ai_client;
+    const Mock = struct {
+        calls: u32 = 0,
+        fn stream(ctx: ?*anyopaque, _: *app.ai_core.Ai, _: client.Ask, sink: client.Sink) ?client.Handle {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            self.calls += 1;
+            if (self.calls == 1) {
+                sink.done(sink.ctx, .{ .http = .{ .status = 401, .said = "Unauthorized" } });
+                return null;
+            }
+            sink.piece(sink.ctx, "{\"category\":\"Systems\"}");
+            sink.done(sink.ctx, null);
+            return null;
+        }
+    };
+    var mock = Mock{};
+    var f: Fixture = undefined;
+    try f.init(gpa, .{ .sidebar = false });
+    defer f.deinit();
+    const b = f.browser;
+    const m = b.kea.ai;
+    m.client = .{ .ctx = &mock, .stream = Mock.stream };
+    m.prefs.set("ai", true);
+    m.prefs.set("ai_provider", "ollama");
+    m.prefs.setAIModel("m", "ollama");
+    b.prefs.set("bookmarks_auto_sort", true);
+    const tab = b.activeTab().?;
+    tab.own(&tab.address, "https://systems.example/zig");
+    tab.setTitle("Systems Guide");
+    f.tester.settle(0.2);
+    try std.testing.expect(f.press("B", 11, .{ .cmd = true, .shift = true }));
+    f.tester.settle(0.5);
+    try std.testing.expectEqual(@as(u32, 1), mock.calls);
+    try std.testing.expect(b.overlay != null and b.overlay.? == .bookmark_card);
+    try std.testing.expect(f.tester.hasText("Retry"));
+    try f.tester.clickText("Retry");
+    f.tester.settle(0.5);
+    try std.testing.expectEqual(@as(u32, 2), mock.calls);
+    const bm = b.bookmarks.bookmarkFor("https://systems.example/zig") orelse return error.NotKept;
+    try std.testing.expect(bm.category != null);
+    try std.testing.expectEqualStrings("Systems", bm.category.?);
+    try std.testing.expect(f.tester.hasText("Systems"));
+}
+
+test "shift-cmd-B sends only existing categories and fits link without disturbing other bookmarks" {
+    const client = app.ai_client;
+    const Capture = struct {
+        alloc: std.mem.Allocator,
+        last_opening: ?[]u8 = null,
+        last_system: ?[]u8 = null,
+        fn deinit(self: *@This()) void {
+            if (self.last_opening) |s| self.alloc.free(s);
+            if (self.last_system) |s| self.alloc.free(s);
+        }
+        fn stream(ctx: ?*anyopaque, _: *app.ai_core.Ai, q: client.Ask, sink: client.Sink) ?client.Handle {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (self.last_opening) |s| self.alloc.free(s);
+            if (self.last_system) |s| self.alloc.free(s);
+            self.last_opening = if (q.messages.len > 0) self.alloc.dupe(u8, q.messages[0].text) catch null else null;
+            self.last_system = self.alloc.dupe(u8, q.system) catch null;
+            sink.piece(sink.ctx, "{\"category\":\"health & supplements\"}");
+            sink.done(sink.ctx, null);
+            return null;
+        }
+    };
+    var cap = Capture{ .alloc = gpa };
+    defer cap.deinit();
+    var f: Fixture = undefined;
+    try f.init(gpa, .{ .sidebar = false });
+    defer f.deinit();
+    const b = f.browser;
+    const id_examine = b.bookmarks.add("https://examine.example/mg", "Examine").?;
+    const id_zillow = b.bookmarks.add("https://zillow.example/home", "Zillow").?;
+    const id_private = b.bookmarks.add("https://secret.example/draft", "Private Note").?;
+    app.bookmarks_category.setCategory(b.bookmarks, id_examine, "Health & Supplements");
+    app.bookmarks_category.setCategory(b.bookmarks, id_zillow, "Housing Search");
+    const m = b.kea.ai;
+    m.client = .{ .ctx = &cap, .stream = Capture.stream };
+    m.prefs.set("ai", true);
+    m.prefs.set("ai_provider", "ollama");
+    m.prefs.setAIModel("m", "ollama");
+    b.prefs.set("bookmarks_auto_sort", true);
+    const tab = b.activeTab().?;
+    tab.own(&tab.address, "https://lifts.example/creatine");
+    tab.setTitle("Creatine Guide");
+    f.tester.settle(0.2);
+    try std.testing.expect(f.press("B", 11, .{ .cmd = true, .shift = true }));
+    f.tester.settle(0.5);
+
+    const opening = cap.last_opening orelse return error.MissingOpening;
+    const system = cap.last_system orelse return error.MissingSystem;
+    const idx_health = std.mem.indexOf(u8, opening, "Health & Supplements") orelse return error.MissingHealthCategory;
+    const idx_housing = std.mem.indexOf(u8, opening, "Housing Search") orelse return error.MissingHousingCategory;
+    try std.testing.expect(idx_health < idx_housing);
+    try std.testing.expect(std.mem.indexOf(u8, opening, "Creatine Guide") != null);
+    try std.testing.expect(std.mem.indexOf(u8, opening, "https://lifts.example/creatine") != null);
+    for ([_][]const u8{
+        "Examine",
+        "examine.example",
+        "Zillow",
+        "zillow.example",
+        "Private Note",
+        "secret.example",
+        "Current top-level bookmarks",
+    }) |forbidden| {
+        try std.testing.expect(std.mem.indexOf(u8, opening, forbidden) == null);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, system, "before_item") == null);
+
+    const bm = b.bookmarks.bookmarkFor("https://lifts.example/creatine") orelse return error.NotKept;
+    try std.testing.expectEqualStrings("Health & Supplements", bm.category.?);
+    try std.testing.expect(b.overlay != null and b.overlay.? == .bookmark_card);
+    try std.testing.expect(f.tester.hasText("Health & Supplements"));
+
+    var pos_examine: ?usize = null;
+    var pos_zillow: ?usize = null;
+    var pos_private: ?usize = null;
+    for (b.bookmarks.roots, 0..) |root, i| {
+        if (root.id.eql(id_examine)) {
+            pos_examine = i;
+            try std.testing.expectEqualStrings("Examine", root.title);
+            try std.testing.expectEqualStrings("https://examine.example/mg", root.url.?);
+            try std.testing.expectEqualStrings("Health & Supplements", root.category.?);
+        } else if (root.id.eql(id_zillow)) {
+            pos_zillow = i;
+            try std.testing.expectEqualStrings("Zillow", root.title);
+            try std.testing.expectEqualStrings("https://zillow.example/home", root.url.?);
+            try std.testing.expectEqualStrings("Housing Search", root.category.?);
+        } else if (root.id.eql(id_private)) {
+            pos_private = i;
+            try std.testing.expectEqualStrings("Private Note", root.title);
+            try std.testing.expectEqualStrings("https://secret.example/draft", root.url.?);
+            try std.testing.expect(root.category == null);
+        }
+    }
+    try std.testing.expect(pos_examine != null and pos_zillow != null and pos_private != null);
+    try std.testing.expect(pos_examine.? < pos_zillow.? and pos_zillow.? < pos_private.?);
 }

@@ -10,7 +10,13 @@ const t = std.testing;
 fn clickControl(f: *Fixture, role: ui.A11yRole, label: []const u8) !void {
     const c = &f.tester.ctx;
     for (c.a11y_items.items) |item| if (item.role == role and std.mem.eql(u8, item.label, label)) {
-        const r = c.rects.get(item.id) orelse return error.NoControl;
+        var r = c.rects.get(item.id) orelse return error.NoControl;
+        if (c.rects.get(f.browser.settings.scroll_id)) |sr| {
+            if (r.y + r.h > sr.y + sr.h) {
+                f.tester.scroll(sr.x + sr.w / 2, sr.y + sr.h / 2, -(r.y + r.h - (sr.y + sr.h) + 24));
+                r = c.rects.get(item.id) orelse return error.NoControl;
+            }
+        }
         return f.tester.click(r.x + r.w / 2, r.y + r.h / 2);
     };
     return error.NoControl;
@@ -40,4 +46,29 @@ test "settings AI page turns AI on and picks a provider" {
     try t.expectEqualStrings("anthropic", b.prefs.ai_provider.?);
     f.tester.settle(1);
     try t.expect(f.tester.hasText("Paste your API key"));
+}
+
+test "settings AI retry stepper defaults to 10 and updates ai_retries" {
+    var f: Fixture = undefined;
+    try f.init(gpa, .{});
+    defer f.deinit();
+    const b = f.browser;
+    b.prefs.set("ai", true);
+    app.settings.open(b, .ai);
+    f.tester.settle(1);
+    try t.expectEqual(@as(u32, 10), b.prefs.aiRetryLimit());
+    try t.expect(f.tester.hasText("Retry failed requests"));
+    try t.expect(f.tester.hasText("10 times"));
+
+    try clickControl(&f, .button, "Decrease retries");
+    f.tester.settle(1);
+    try t.expectEqual(@as(u32, 9), b.prefs.aiRetryLimit());
+    try t.expect(f.tester.hasText("9 times"));
+
+    try clickControl(&f, .button, "Increase retries");
+    f.tester.settle(1);
+    try clickControl(&f, .button, "Increase retries");
+    f.tester.settle(1);
+    try t.expectEqual(@as(u32, 11), b.prefs.aiRetryLimit());
+    try t.expect(f.tester.hasText("11 times"));
 }

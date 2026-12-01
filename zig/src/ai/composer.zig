@@ -173,7 +173,7 @@ pub fn view(b: *Browser, c: *ui.Context, p: *const Palette, a: *Assistant, st: *
     defer ui.end(c);
     modelPicker(b, c, p);
     _ = c.leaf(.{ .grow = 1, .min_width = 0 }, .none, null);
-    if (a.busy()) {
+    if (a.busy() or a.compacting) {
         if (controls.door(c, p, "stop.fill", .{ .help = "Stop" }).clicked) todo.* = .stop;
     } else {
         const can_send = has_text or a.attachments.items.len > 0 or a.shot != null;

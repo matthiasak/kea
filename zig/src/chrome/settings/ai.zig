@@ -83,6 +83,10 @@ pub fn view(b: *Browser, c: *ui.Context, p: *const Palette) void {
                 if (controls.segmented(c, p, &.{ "Low", "Medium", "High", "Max" }, &eff, false)) b.prefs.set("ai_effort", @as(@import("../../data/prefs.zig").AiEffort, @enumFromInt(eff)));
                 ui.end(c);
             }
+            frame.rule(c, p);
+            plate.line(c, p, "Retry failed requests", "Automatically retry timed-out or busy AI requests before giving up");
+            retryStepper(b, c, p);
+            ui.end(c);
         }
     }
     if (!disclose.begin(c, 0x6b65_612e_6169_626c, b.prefs.ai, motion.settle)) return;
@@ -141,6 +145,47 @@ pub fn view(b: *Browser, c: *ui.Context, p: *const Palette) void {
         b.announce("Keys forgotten");
     }
     ui.end(c);
+}
+
+fn retryStepper(b: *Browser, c: *ui.Context, p: *const Palette) void {
+    const is_ios = @import("builtin").os.tag == .ios;
+    const n = b.prefs.aiRetryLimit();
+    const label = if (n == 0) "Off" else if (n == 1) "1 time" else c.print("{d} times", .{n});
+    _ = c.open(.{ .direction = .row, .padding = .{ .left = 2, .right = 2 }, .height = .{ .px = if (is_ios) 36 else 24 }, .align_items = .center, .radius = controls.capsule, .background = p.ground, .border = p.hairline }, null);
+    defer c.end();
+    if (retryStepBtn(c, p, "minus", "Decrease retries", n > 0)) b.prefs.set("ai_retries", @floatFromInt(n - 1));
+    const mid = c.open(.{ .min_width = 56, .height = .fill, .padding = .{ .left = 6, .right = 6 }, .align_items = .center, .justify = .center, .control = true }, null);
+    const mit = c.interact(mid, .{});
+    c.help(mid, "Back to 10 times");
+    c.addA11y(mid, .button, label, "", false, true);
+    if (mit.clicked and n != 10) {
+        b.prefs.set("ai_retries", 10);
+        c.changed = true;
+    }
+    ui.text(c, label, .{ .size = 11.5, .color = p.ink, .tabular = true });
+    c.end();
+    if (retryStepBtn(c, p, "plus", "Increase retries", n < 20)) b.prefs.set("ai_retries", @floatFromInt(n + 1));
+}
+
+fn retryStepBtn(c: *ui.Context, p: *const Palette, icon: []const u8, say: []const u8, enabled: bool) bool {
+    const is_ios = @import("builtin").os.tag == .ios;
+    const d: f32 = if (is_ios) 32 else 20;
+    const i = c.open(.{ .width = .{ .px = d }, .height = .{ .px = d }, .radius = d / 2, .align_items = .center, .justify = .center, .control = true }, null);
+    defer c.end();
+    c.addA11y(i, .button, say, "", false, enabled);
+    var h: f32 = 0;
+    var clicked = false;
+    if (enabled) {
+        const it = c.interact(i, .{});
+        h = motion.quickTo(c, it.id, 0, if (it.hovered) 1 else 0);
+        if (it.clicked) {
+            clicked = true;
+            c.changed = true;
+        }
+    }
+    c.node(i).style.background = p.hover.alpha(h);
+    ui.icon(c, icon, .{ .size = 9, .weight = .semibold, .color = if (enabled) p.ink else p.faint });
+    return clicked;
 }
 
 fn place(c: *ui.Context, m: *const ai.Ai, chosen: ?ai.Provider) []const u8 {

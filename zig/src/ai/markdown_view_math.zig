@@ -26,7 +26,8 @@ pub fn mathBox(x: *const Ctx, src: []const u8, ms: layout.MathStyle, size: f32) 
     // ponytail: past 1024 formulas the rest lay out each frame; evict if answers grow that long.
     const keep = x.o.cache and x.st.math_cache.count() < 1024;
     const a = if (keep) x.st.arenaAlloc(x.b.gpa) else x.c.alloc();
-    const box = layout.layout(a, x.c.text, tex.parse(a, src) catch return null, ms, size) catch return null;
+    const owned = if (keep) (a.dupe(u8, src) catch return null) else src;
+    const box = layout.layout(a, x.c.text, tex.parse(a, owned) catch return null, ms, size) catch return null;
     if (keep) x.st.math_cache.put(x.b.gpa, k, box) catch {};
     return box;
 }

@@ -17,6 +17,8 @@ const motion = @import("../../design/motion.zig");
 const controls = @import("../controls.zig");
 const plate = @import("../controls_plate.zig");
 const sheet = @import("../sheet.zig");
+const spinner = @import("../spinner.zig").spinner;
+const organize_auto = @import("../../ai/organize_auto.zig");
 const tab_menu = @import("../tab_menu.zig");
 const state = @import("state.zig");
 const actions = @import("actions.zig");
@@ -123,7 +125,12 @@ pub fn view(b: *Browser, c: *ui.Context, p: *const Palette) void {
     if (hunted.submitted) openFirst(b, c);
     if (picks.organizing) |says| {
         proposal.asking(b, c, p, says);
-    } else if (picks.proposal == null and picks.ids.items.items.len > 0) bar(b, c, p);
+    } else if (picks.organize_error) |err| {
+        proposal.failedRow(b, c, p, err);
+    } else if (picks.proposal == null) {
+        if (picks.ids.items.items.len > 0) bar(b, c, p);
+        autoStatusBar(b, c, p);
+    }
     const room = switchBegin(b, c);
     if (picks.proposal) |pr| {
         proposal.view(b, c, p, pr);
@@ -240,6 +247,42 @@ fn bar(b: *Browser, c: *ui.Context, p: *const Palette) void {
     if (controls.pill(c, p, "Copy", .{}).clicked) actions.copy(b, nodes);
     if (controls.pill(c, p, "Remove", .{ .tint = p.red.alpha(0.75) }).clicked) ask.remove(b, nodes);
     if (plate.quick(c, p, "Clear", null).clicked) s.picks.ids.clear();
+}
+
+fn autoStatusBar(b: *Browser, c: *ui.Context, p: *const Palette) void {
+    switch (organize_auto.activeStatus(b.kea.ai)) {
+        .categorizing => {
+            ui.row(c, .{ .width = .fill, .gap = 8, .padding = .xy(12, 7), .radius = 10, .background = p.wash, .align_items = .center });
+            defer ui.end(c);
+            spinner(c);
+            ui.text(c, "Categorizing bookmark\u{2026}", .{ .size = 12, .color = p.muted });
+            return;
+        },
+        .retrying => |r| {
+            ui.row(c, .{ .width = .fill, .gap = 8, .padding = .xy(12, 7), .radius = 10, .background = p.wash, .align_items = .center });
+            defer ui.end(c);
+            spinner(c);
+            ui.text(c, c.print("Retrying categorization ({d}/{d})\u{2026}", .{ r.attempt, r.max }), .{ .size = 12, .color = p.muted });
+            return;
+        },
+        else => {},
+    }
+    const fail = organize_auto.firstFailed(b.kea.ai) orelse return;
+    ui.row(c, .{ .width = .fill, .gap = 8, .padding = .xy(12, 7), .radius = 10, .background = p.wash, .align_items = .center });
+    defer ui.end(c);
+    ui.icon(c, "exclamationmark.triangle", .{ .size = 11.5, .color = p.red });
+    ui.column(c, .{ .grow = 1, .min_width = 0 });
+    ui.text(c, c.print("Categorize failed: {s}", .{fail.why}), .{ .size = 12, .color = p.muted, .truncate = .ellipsis });
+    ui.end(c);
+    if (plate.quick(c, p, "Dismiss", p.muted).clicked) {
+        organize_auto.clearFailed(b.kea.ai, fail.id);
+        b.redraw();
+    }
+    if (controls.pill(c, p, "Retry", .{}).clicked) {
+        const shy = if (b.activeTab()) |t| t.shy else false;
+        organize_auto.retry(b.kea.ai, b.bookmarks, fail.id, shy);
+        b.redraw();
+    }
 }
 
 fn foot(b: *Browser, c: *ui.Context, p: *const Palette) void {

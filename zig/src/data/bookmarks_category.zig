@@ -27,13 +27,12 @@ pub const GroupSummary = struct {
     second_host: []const u8 = "",
 };
 
-/// Where the AI wants a new bookmark: in `category`, before `before_id` when that is one of its
-/// own; a category not here yet goes after `after_category`, else before `before_category`.
+/// Where the AI wants a new bookmark: in `category`; a category not here yet
+/// goes after `after_category`, else before `before_category`, else before the unsorted tail.
 pub const PlaceSpec = struct {
     category: ?[]const u8,
     after_category: ?[]const u8 = null,
     before_category: ?[]const u8 = null,
-    before_id: ?Uuid = null,
 };
 
 /// Sites that span topics: one bookmark there says little about the next, so the AI is still asked.
@@ -202,7 +201,7 @@ pub fn applyAutoPlacement(self: *Bookmarks, id: Uuid, expected_cat: ?[]const u8,
     // Other bookmarks filed meanwhile shift it: still unsorted at the end, it is still the AI's to file.
     if (norm(expected_cat) == null and cur != expected_index and tailStart(self.roots) > cur) return false;
     // Already in that category, beside its own site: left there.
-    if (spec.before_id == null and inCat(here, want)) return false;
+    if (inCat(here, want)) return false;
     var w = self.begin() orelse return false;
     const a = w.allocator();
     var node = bm.detach(id, &w.roots).?;
@@ -211,9 +210,6 @@ pub fn applyAutoPlacement(self: *Bookmarks, id: Uuid, expected_cat: ?[]const u8,
     if (lastRun(w.roots, want)) |run| {
         name = norm(w.roots[run.start].category).?;
         at = titleSlot(w.roots, run, node.title);
-        if (spec.before_id) |b| for (run.start..run.end) |k| {
-            if (w.roots[k].id.eql(b)) at = k;
-        };
     } else if (lastRun(w.roots, spec.after_category)) |after| {
         at = after.end;
     } else {
@@ -324,4 +320,99 @@ test "categories: a new bookmark is filed by site, then by the AI, then by hand"
     const saved = store.readFile(Bookmarks.file).?;
     defer gpa.free(saved);
     try expect(std.mem.indexOf(u8, saved, "null") == null and std.mem.indexOf(u8, saved, "\"category\":\"Dev\"") != null);
+}
+
+test "applyAutoPlacement: places new bookmark without mutating or reordering pre-existing bookmarks" {
+    const gpa = std.testing.allocator;
+    const expect = std.testing.expect;
+    const Snap = struct {
+        id: Uuid,
+        title: []const u8,
+        url: ?[]const u8,
+        category: ?[]const u8,
+
+        fn capture(a: std.mem.Allocator, roots: []const Bookmark) ![]@This() {
+            const out = try a.alloc(@This(), roots.len);
+            for (roots, 0..) |b, i| out[i] = .{
+                .id = b.id,
+                .title = try a.dupe(u8, b.title),
+                .url = if (b.url) |u| try a.dupe(u8, u) else null,
+                .category = if (b.category) |c| try a.dupe(u8, c) else null,
+            };
+            return out;
+        }
+
+        fn expectPreserved(before: []const @This(), after: []const Bookmark, added_id: ?Uuid) !void {
+            var j: usize = 0;
+            for (after) |b| {
+                if (added_id) |aid| if (b.id.eql(aid)) continue;
+                try std.testing.expect(j < before.len);
+                const s = before[j];
+                try std.testing.expect(b.id.eql(s.id));
+                try std.testing.expectEqualStrings(s.title, b.title);
+                try std.testing.expectEqual(s.url == null, b.url == null);
+                if (s.url) |u| try std.testing.expectEqualStrings(u, b.url.?);
+                try std.testing.expectEqual(s.category == null, b.category == null);
+                if (s.category) |c| try std.testing.expectEqualStrings(c, b.category.?);
+                j += 1;
+            }
+            try std.testing.expectEqual(before.len, j);
+        }
+    };
+
+    var temp = try @import("../tests/temp.zig").Temp.init(gpa);
+    defer temp.deinit(gpa);
+    var store = try @import("store.zig").Store.init(gpa, temp.root, temp.suite);
+    defer store.deinit();
+    var m = Bookmarks.init(gpa, &store);
+    defer m.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const ai1 = m.add("https://arxiv.org/abs/1706.03762", "Attention").?;
+    const ai2 = m.add("https://openai.com/research/scaling", "Scaling").?;
+    const house1 = m.add("https://zillow.com/homes", "Zillow Map").?;
+    setCategory(&m, ai1, "AI Research");
+    setCategory(&m, ai2, "AI Research");
+    setCategory(&m, house1, "Housing Search");
+    m.insert(Bookmark.folder("Legacy", &.{}), null, null);
+    const tail1 = m.add("https://example.org/note", "Random Note").?;
+
+    // Case A: existing category (case-insensitive, no neighbor fields) preserves spelling and uses titleSlot.
+    const before_a = try Snap.capture(a, m.roots);
+    const a_add = addOptimistic(&m, "https://deepmind.google/models", "Benchmarks").?;
+    try expect(applyAutoPlacement(&m, a_add.id, a_add.expected_category, a_add.expected_index, .{ .category = "ai research" }));
+    try Snap.expectPreserved(before_a, m.roots, a_add.id);
+    try expect(m.roots[1].id.eql(a_add.id));
+    try std.testing.expectEqualStrings("AI Research", m.roots[1].category.?);
+
+    // Case B: already in category returns false and changes nothing.
+    const before_b = try Snap.capture(a, m.roots);
+    try expect(!applyAutoPlacement(&m, a_add.id, "AI Research", 1, .{ .category = "AI Research" }));
+    try Snap.expectPreserved(before_b, m.roots, null);
+
+    // Case C: new category with after_category / before_category inserts immediately adjacent to the named run.
+    const before_c1 = try Snap.capture(a, m.roots);
+    const c1 = addOptimistic(&m, "https://rust-lang.org/learn", "Rust Book").?;
+    try expect(applyAutoPlacement(&m, c1.id, c1.expected_category, c1.expected_index, .{ .category = "Systems", .after_category = "ai research" }));
+    try Snap.expectPreserved(before_c1, m.roots, c1.id);
+    try expect(m.roots[3].id.eql(c1.id));
+    try std.testing.expectEqualStrings("Systems", m.roots[3].category.?);
+
+    const before_c2 = try Snap.capture(a, m.roots);
+    const c2 = addOptimistic(&m, "https://design-system.example/type", "Typography").?;
+    try expect(applyAutoPlacement(&m, c2.id, c2.expected_category, c2.expected_index, .{ .category = "Design", .before_category = "housing search" }));
+    try Snap.expectPreserved(before_c2, m.roots, c2.id);
+    try expect(m.roots[4].id.eql(c2.id));
+    try std.testing.expectEqualStrings("Design", m.roots[4].category.?);
+
+    // Case D: new category with omitted/null neighbors lands before the unsorted tail.
+    const before_d = try Snap.capture(a, m.roots);
+    const d_add = addOptimistic(&m, "https://seriouseats.com/pasta", "Pasta").?;
+    try expect(applyAutoPlacement(&m, d_add.id, d_add.expected_category, d_add.expected_index, .{ .category = "Cooking" }));
+    try Snap.expectPreserved(before_d, m.roots, d_add.id);
+    try expect(m.roots[m.roots.len - 2].id.eql(d_add.id));
+    try std.testing.expectEqualStrings("Cooking", m.roots[m.roots.len - 2].category.?);
+    try expect(m.roots[m.roots.len - 1].id.eql(tail1));
 }

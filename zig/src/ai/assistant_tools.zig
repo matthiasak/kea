@@ -69,14 +69,12 @@ pub fn ask(r: *Send) void {
         r.round.system_prompt = ubi.system(a, fence) catch return r.fail();
     }
     const msgs = std.mem.concat(a, client.Message, &.{ r.round.base_msgs, r.round.extra.items }) catch return r.fail();
-    if (r.asking.failure) |f| r.gpa.free(f);
-    r.asking.failure = null;
-    r.asking.http_status = null;
-    r.asking.over = false;
-    r.asking.dropped = false;
-    r.asking.text.clearRetainingCapacity();
-    r.asking.chars = 0;
+    r.asking.reset();
     r.round.pending.clearRetainingCapacity();
+    if (r.owner()) |self| {
+        self.setLiveStatus("Thinking…");
+        self.changed();
+    }
 
     const use_tools = r.m.prefs.ubi_tools and !r.m.isNoTools(r.provider.id, r.model) and r.round.count < 3;
     const use_web_search = r.m.prefs.ai_web_search and !r.m.isNoWebSearch(r.provider.id, r.model);
@@ -144,6 +142,8 @@ fn runNext(r: *Send) void {
         r.round.count += 1;
         return ask(r);
     }
+    self.setLiveStatus("Using tools…");
+    self.changed();
     const idx = r.round.next_call;
     r.round.next_call += 1;
     const call = r.round.pending.items[idx];

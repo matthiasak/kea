@@ -16,6 +16,8 @@ const controls = @import("../controls.zig");
 const plate = @import("../controls_plate.zig");
 const tab_menu = @import("../tab_menu.zig");
 const row_menu = @import("outline_menu.zig");
+const spinner = @import("../spinner.zig").spinner;
+const organize_auto = @import("../../ai/organize_auto.zig");
 
 const px = struct {
     fn v(n: f32) ui.Length {
@@ -54,11 +56,34 @@ pub fn view(b: *Browser, c: *ui.Context, p: *const Palette) void {
     };
     const path = (b.bookmarks.pathTo(c.alloc(), id) catch null) orelse &.{};
     if (path.len == 0) {
-        if (Bookmarks.cat.norm(live.category)) |raw_cat| {
-            const cat = c.alloc().dupe(u8, raw_cat) catch raw_cat;
-            line(c, p, "Category");
-            categoryRow(b, c, p, id, cat);
-            ui.end(c);
+        switch (organize_auto.statusFor(b.kea.ai, id)) {
+            .categorizing => {
+                line(c, p, "Category");
+                busyCategoryRow(c, p, "Categorizing\u{2026}");
+                ui.end(c);
+            },
+            .retrying => |rt| {
+                line(c, p, "Category");
+                busyCategoryRow(c, p, c.print("Retrying ({d}/{d})\u{2026}", .{ rt.attempt, rt.max }));
+                ui.end(c);
+            },
+            .failed => |why| if (Bookmarks.cat.norm(live.category)) |raw_cat| {
+                const cat = c.alloc().dupe(u8, raw_cat) catch raw_cat;
+                line(c, p, "Category");
+                categoryRow(b, c, p, id, cat);
+                ui.end(c);
+            } else {
+                const err = c.alloc().dupe(u8, why) catch "";
+                line(c, p, "Category");
+                failedCategoryRow(b, c, p, id, err);
+                ui.end(c);
+            },
+            .idle => if (Bookmarks.cat.norm(live.category)) |raw_cat| {
+                const cat = c.alloc().dupe(u8, raw_cat) catch raw_cat;
+                line(c, p, "Category");
+                categoryRow(b, c, p, id, cat);
+                ui.end(c);
+            },
         }
     }
     line(c, p, "Folder");
@@ -69,6 +94,7 @@ pub fn view(b: *Browser, c: *ui.Context, p: *const Palette) void {
     ui.row(c, .{ .width = .fill, .gap = 8, .align_items = .center });
     defer ui.end(c);
     if (plate.quick(c, p, "Remove", p.red.alpha(0.75)).clicked) {
+        organize_auto.clearFailed(b.kea.ai, id);
         close(b);
         b.bookmarks.remove(&.{id});
     }
@@ -152,6 +178,28 @@ fn categoryRow(b: *Browser, c: *ui.Context, p: *const Palette, id: Uuid, cat: []
     c.end();
     if (cit.clicked) {
         Bookmarks.cat.setCategory(b.bookmarks, id, null);
+        b.redraw();
+    }
+}
+
+fn busyCategoryRow(c: *ui.Context, p: *const Palette, label: []const u8) void {
+    ui.row(c, .{ .grow = 1, .min_width = 0, .gap = 6, .padding = .xy(8, 5), .radius = 8, .background = p.wash, .align_items = .center });
+    defer ui.end(c);
+    spinner(c);
+    ui.text(c, label, .{ .size = 12, .color = p.muted, .truncate = .ellipsis });
+}
+
+fn failedCategoryRow(b: *Browser, c: *ui.Context, p: *const Palette, id: Uuid, why: []const u8) void {
+    const row_i = c.open(.{ .direction = .row, .grow = 1, .min_width = 0, .gap = 6, .padding = .xy(8, 4), .radius = 8, .background = p.wash, .align_items = .center }, null);
+    defer c.end();
+    c.help(row_i, why);
+    ui.icon(c, "exclamationmark.triangle", .{ .size = 10.5, .color = p.red });
+    ui.column(c, .{ .grow = 1, .min_width = 0 });
+    ui.text(c, why, .{ .size = 11.5, .color = p.muted, .truncate = .ellipsis });
+    ui.end(c);
+    if (controls.pill(c, p, "Retry", .{}).clicked) {
+        const shy = if (b.activeTab()) |t| t.shy else false;
+        organize_auto.retry(b.kea.ai, b.bookmarks, id, shy);
         b.redraw();
     }
 }

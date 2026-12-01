@@ -259,3 +259,73 @@ test "tree JSON stays backwards-compatible for folder requests and category entr
     try t.expect(!flat_in_tree.tree[0].isFolder());
     try t.expectEqualStrings("Shopping & Deals", flat_in_tree.tree[0].category.?);
 }
+
+test "askWithStatus retries malformed JSON and 503, reports status, and returns Proposal" {
+    var rig: Rig = undefined;
+    try rig.init(t.allocator);
+    defer rig.deinit();
+    var marks = bm.Bookmarks.init(t.allocator, &rig.store);
+    defer marks.deinit();
+    _ = marks.add("https://arxiv.org/", "arXiv");
+    _ = marks.add("https://ieee.org/", "IEEE");
+
+    const RetryStub = struct {
+        calls: u32 = 0,
+        fn stream(raw: ?*anyopaque, _: *ai.Ai, _: client.Ask, sink: client.Sink) ?client.Handle {
+            const self: *@This() = @ptrCast(@alignCast(raw.?));
+            self.calls += 1;
+            switch (self.calls) {
+                1 => {
+                    sink.piece(sink.ctx, "not json");
+                    sink.done(sink.ctx, null);
+                },
+                2 => sink.done(sink.ctx, .{ .http = .{ .status = 503, .said = "busy" } }),
+                else => {
+                    sink.piece(sink.ctx, "{\"groups\":[{\"category\":\"Research\",\"items\":[1,2]}],\"remove\":[]}");
+                    sink.done(sink.ctx, null);
+                },
+            }
+            return null;
+        }
+    };
+    const Spy = struct {
+        got: ?*org.Proposal = null,
+        said: []const u8 = "",
+        statuses: std.ArrayList([]u8) = .empty,
+        fn deinit(self: *@This()) void {
+            for (self.statuses.items) |s| t.allocator.free(s);
+            self.statuses.deinit(t.allocator);
+        }
+        fn onStatus(raw: *anyopaque, msg: []const u8) void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            const dup = t.allocator.dupe(u8, msg) catch return;
+            self.statuses.append(t.allocator, dup) catch t.allocator.free(dup);
+        }
+        fn then(raw: *anyopaque, out: org.Outcome) void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            switch (out) {
+                .proposal => |p| self.got = p,
+                .says => |s| self.said = s,
+            }
+        }
+    };
+
+    var stub: RetryStub = .{};
+    rig.ai.client = .{ .ctx = &stub, .stream = RetryStub.stream };
+    var spy: Spy = .{};
+    defer spy.deinit();
+    var slot: ?*org.Organizing = null;
+    org.askWithStatus(rig.ai, marks.roots, "", ai.ollama, "m", &spy, Spy.then, &slot, Spy.onStatus);
+    try t.expect(slot == null);
+    try t.expectEqual(@as(u32, 3), stub.calls);
+    try t.expectEqual(@as(usize, 2), spy.statuses.items.len);
+    try t.expect(std.mem.indexOf(u8, spy.statuses.items[0], "Retrying") != null);
+    try t.expect(std.mem.endsWith(u8, spy.statuses.items[0], "\u{2026}"));
+    try t.expectEqualStrings("Retrying Ollama (1/10)\u{2026}", spy.statuses.items[0]);
+    try t.expectEqualStrings("Retrying Ollama (2/10)\u{2026}", spy.statuses.items[1]);
+    const p = spy.got.?;
+    defer p.destroy();
+    try t.expectEqual(@as(usize, 2), p.tree.len);
+    try t.expectEqualStrings("Research", p.tree[0].category.?);
+    try t.expectEqualStrings("Research", p.tree[1].category.?);
+}

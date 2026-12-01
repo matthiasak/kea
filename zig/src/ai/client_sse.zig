@@ -12,7 +12,7 @@ pub const Failure = union(enum) {
     refused_host,
     http: struct { status: i64, said: []const u8 },
     unreadable,
-    @"unreachable": []const u8,
+    @"unreachable": struct { why: []const u8, code: i64 = 0 },
 
     /// `errorDescription`, on `a`.
     pub fn describe(f: Failure, a: std.mem.Allocator) ![]u8 {
@@ -24,7 +24,7 @@ pub const Failure = union(enum) {
             else
                 std.fmt.allocPrint(a, "{s} ({d})", .{ h.said, h.status }),
             .unreadable => a.dupe(u8, "The provider's answer couldn't be read."),
-            .@"unreachable" => |why| a.dupe(u8, why),
+            .@"unreachable" => |u| a.dupe(u8, u.why),
         };
     }
 };

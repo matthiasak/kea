@@ -168,3 +168,38 @@ test "open in chat while explaining keeps the turn in step" {
     try t.expect(std.mem.indexOf(u8, a.chat.turns[0].answer, "puzzles") != null);
     try t.expect(!a.chat.turns[0].done);
 }
+
+test "researcher shows retry status while streaming and Retry button on failure" {
+    var f: Fixture = undefined;
+    try f.init(gpa, .{ .tabs = 1 });
+    defer f.deinit();
+    const b = f.browser;
+    const tab = b.activeTab() orelse return error.NoTab;
+    const e = app.researcher.track(tab, false) orelse return error.NoEntry;
+    e.status = .streaming;
+    e.retry_status = try e.gpa.dupe(u8, "Retrying (2/10)…");
+    f.tester.settle(0.2);
+    try t.expect(f.tester.hasText("Feynman Researcher"));
+    try t.expect(f.tester.hasText("Retrying (2/10)…"));
+
+    e.minimized = true;
+    f.tester.settle(1);
+    try t.expect(!f.tester.hasText("Feynman Researcher"));
+    try t.expect(f.tester.hasText("Retrying (2/10)…"));
+
+    e.minimized = false;
+    if (e.retry_status) |s| {
+        e.gpa.free(s);
+        e.retry_status = null;
+    }
+    e.status = .failed;
+    e.error_msg = "Timed out";
+    f.tester.settle(1);
+    try t.expect(f.tester.hasText("Timed out"));
+    try t.expect(f.tester.hasText("Retry"));
+
+    try t.expect(b.announcement == null);
+    try f.tester.clickText("Retry");
+    try t.expect(!e.restart);
+    try t.expectEqualStrings("The researcher works on web pages and PDFs", b.announcement.?);
+}

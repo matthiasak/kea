@@ -146,10 +146,10 @@ fn textKey(s: []const u8) u64 {
 pub fn cachedBlocks(st: *State, gpa: std.mem.Allocator, text: []const u8, cache: bool, scratch: std.mem.Allocator) ?[]const markdown.Block {
     const k = textKey(text);
     if (st.blocks_cache.get(k)) |b| return b;
-    if (!cache) return markdown.blocks(scratch, text) catch null;
-    if (st.blocks_cache.count() >= 512) st.clearCache(gpa);
+    if (!cache or st.blocks_cache.count() >= 512) return markdown.blocks(scratch, text) catch null;
     const a = st.arenaAlloc(gpa);
-    const parsed = markdown.blocks(a, text) catch return null;
+    const owned = a.dupe(u8, text) catch return null;
+    const parsed = markdown.blocks(a, owned) catch return null;
     st.blocks_cache.put(gpa, k, parsed) catch {};
     return parsed;
 }
@@ -281,7 +281,9 @@ fn cachedDiagram(st: *State, gpa: std.mem.Allocator, text: []const u8) ?mermaid.
     const k = textKey(text);
     if (st.diagrams_cache.get(k)) |d| return d;
     if (st.diagrams_cache.count() >= 64) st.diagrams_cache.clearRetainingCapacity();
-    const d = mermaid.diagram(st.arenaAlloc(gpa), text);
+    const a = st.arenaAlloc(gpa);
+    const owned = a.dupe(u8, text) catch return null;
+    const d = mermaid.diagram(a, owned);
     st.diagrams_cache.put(gpa, k, d) catch {};
     return d;
 }
@@ -422,4 +424,51 @@ test {
     _ = stream;
     _ = math_view;
     _ = @import("mermaid/draw.zig");
+}
+
+test "cachedBlocks and cachedDiagram own source text after caller frees buffer" {
+    const gpa = std.testing.allocator;
+    var st: State = .{};
+    defer st.deinit(gpa);
+    var scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch.deinit();
+
+    const md_src = "# Main Heading\n\n## Sub Heading\n\n| ColA | ColB |\n|---|---|\n| Cell1 | Cell2 |\n";
+    const md1 = try gpa.dupe(u8, md_src);
+    _ = cachedBlocks(&st, gpa, md1, true, scratch.allocator()).?;
+    @memset(md1, 0xFF);
+    gpa.free(md1);
+
+    const md2 = try gpa.dupe(u8, md_src);
+    defer gpa.free(md2);
+    const blks = cachedBlocks(&st, gpa, md2, true, scratch.allocator()).?;
+    try std.testing.expectEqual(@as(usize, 3), blks.len);
+    try std.testing.expectEqualStrings("Main Heading", blks[0].heading.text);
+    try std.testing.expectEqualStrings("Sub Heading", blks[1].heading.text);
+    try std.testing.expectEqualStrings("ColA", blks[2].table.header[0]);
+    try std.testing.expectEqualStrings("ColB", blks[2].table.header[1]);
+    try std.testing.expectEqualStrings("Cell1", blks[2].table.rows[0][0]);
+    try std.testing.expectEqualStrings("Cell2", blks[2].table.rows[0][1]);
+
+    const mm_src = "graph TD\nA[Start Node] --> B[End Node]\n";
+    const mm1 = try gpa.dupe(u8, mm_src);
+    _ = cachedDiagram(&st, gpa, mm1).?;
+    @memset(mm1, 0xFF);
+    gpa.free(mm1);
+
+    const mm2 = try gpa.dupe(u8, mm_src);
+    defer gpa.free(mm2);
+    const diag = cachedDiagram(&st, gpa, mm2).?;
+    var saw_start = false;
+    var saw_end = false;
+    for (diag.items) |item| switch (item) {
+        .node => |n| for (n.lines) |line| {
+            try std.testing.expect(std.unicode.utf8ValidateSlice(line));
+            if (std.mem.eql(u8, line, "Start Node")) saw_start = true;
+            if (std.mem.eql(u8, line, "End Node")) saw_end = true;
+        },
+        else => {},
+    };
+    try std.testing.expect(saw_start);
+    try std.testing.expect(saw_end);
 }

@@ -63,9 +63,22 @@ pub fn send(b: *Browser, typed: []const u8) void {
     const picks = &b.marks_ui.picks;
     if (picks.organizing != null) return;
     const ready = ubi.ready(b.kea.ai, b) orelse return;
+    const saved = b.gpa.dupe(u8, typed) catch return;
+    if (picks.organize_prompt) |old| b.gpa.free(old);
+    picks.organize_prompt = saved;
+    picks.clearOrganizeError(b.gpa);
     picks.dropProposal();
     picks.organizing = std.fmt.allocPrint(b.gpa, "Asking {s}\u{2026}", .{ready.provider.name}) catch return;
-    organize.ask(b.kea.ai, b.bookmarks.roots, typed, ready.provider, ready.model, b, answered, &picks.organize_task);
+    organize.askWithStatus(b.kea.ai, b.bookmarks.roots, saved, ready.provider, ready.model, b, answered, &picks.organize_task, statusChanged);
+    b.redraw();
+}
+
+fn statusChanged(raw: *anyopaque, msg: []const u8) void {
+    const b: *Browser = @ptrCast(@alignCast(raw));
+    const picks = &b.marks_ui.picks;
+    const copy = b.gpa.dupe(u8, msg) catch return;
+    if (picks.organizing) |old| b.gpa.free(old);
+    picks.organizing = copy;
     b.redraw();
 }
 
@@ -75,8 +88,15 @@ fn answered(raw: *anyopaque, out: organize.Outcome) void {
     if (picks.organizing) |s| b.gpa.free(s);
     picks.organizing = null;
     switch (out) {
-        .proposal => |p| picks.proposal = p,
-        .says => |s| b.announce(s),
+        .proposal => |p| {
+            picks.clearOrganizeError(b.gpa);
+            picks.proposal = p;
+        },
+        .says => |s| {
+            picks.clearOrganizeError(b.gpa);
+            picks.organize_error = b.gpa.dupe(u8, s) catch null;
+            b.announce(s);
+        },
     }
     b.redraw();
 }
@@ -99,6 +119,18 @@ pub fn asking(b: *Browser, c: *ui.Context, p: *const Palette, says: []const u8) 
     ui.text(c, says, .{ .size = 12, .color = p.muted });
     ui.spacer(c);
     if (plate.quick(c, p, "Stop", null).clicked) press(b, .stop);
+}
+
+/// An organize failure row with Dismiss and Retry.
+pub fn failedRow(b: *Browser, c: *ui.Context, p: *const Palette, msg: []const u8) void {
+    ui.row(c, .{ .width = .fill, .gap = 8, .padding = .xy(12, 8), .radius = 10, .background = p.wash, .align_items = .center });
+    defer ui.end(c);
+    ui.icon(c, "exclamationmark.triangle", .{ .size = 12, .color = p.red });
+    ui.column(c, .{ .grow = 1, .min_width = 0 });
+    ui.text(c, msg, .{ .size = 12, .color = p.ink, .wrap = true, .max_lines = 3 });
+    ui.end(c);
+    if (plate.quick(c, p, "Dismiss", p.muted).clicked) press(b, .dismiss_organize_error);
+    if (controls.pill(c, p, "Retry", .{}).clicked) press(b, .retry_organize);
 }
 
 /// `BookmarkProposalView`: the list it would make, with what it would remove.
@@ -161,6 +193,8 @@ pub fn frame(b: *Browser) void {
         .apply => apply(b),
         .discard => picks.dropProposal(),
         .stop => picks.reset(b.gpa),
+        .retry_organize => send(b, picks.organize_prompt orelse ""),
+        .dismiss_organize_error => picks.clearOrganizeError(b.gpa),
     }
 }
 

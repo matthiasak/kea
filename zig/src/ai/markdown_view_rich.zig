@@ -33,7 +33,9 @@ pub fn cachedShown(x: *const Ctx, src: []const u8) inline_.Shown {
     if (!x.o.cache or streaming or x.st.inlines_cache.count() >= 4096) {
         return inline_.shownOpts(x.c.alloc(), src, streaming) catch inline_.Shown{ .text = src, .runs = &.{}, .links = &.{} };
     }
-    const sh = inline_.shown(x.st.arenaAlloc(x.b.gpa), src) catch return inline_.Shown{ .text = src, .runs = &.{}, .links = &.{} };
+    const a = x.st.arenaAlloc(x.b.gpa);
+    const owned = a.dupe(u8, src) catch return inline_.Shown{ .text = src, .runs = &.{}, .links = &.{} };
+    const sh = inline_.shown(a, owned) catch return inline_.Shown{ .text = src, .runs = &.{}, .links = &.{} };
     x.st.inlines_cache.put(x.b.gpa, k, sh) catch {};
     return sh;
 }
