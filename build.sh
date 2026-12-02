@@ -50,13 +50,17 @@ ZIG_OPT="-Doptimize=ReleaseFast"
   -Dgdrive-client-id="${KEA_GDRIVE_CLIENT_ID:-}" -Dgdrive-client-secret="${KEA_GDRIVE_CLIENT_SECRET:-}")
 BINARY="zig/zig-out/bin/$NAME"
 [ -f "$BINARY" ] || { echo "$BINARY was not produced" >&2; exit 1; }
+CLI_BINARY="zig/zig-out/bin/kea-cli"
+[ -f "$CLI_BINARY" ] || { echo "$CLI_BINARY was not produced" >&2; exit 1; }
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BINARY" "$APP/Contents/MacOS/$NAME"
+cp "$CLI_BINARY" "$APP/Contents/MacOS/kea-cli"
 cp Kea.sdef "$APP/Contents/Resources/"
 cp Icon/kea.gif "$APP/Contents/Resources/"
 [ "$CONFIG" = "release" ] && strip -x "$APP/Contents/MacOS/$NAME"
+[ "$CONFIG" = "release" ] && strip -x "$APP/Contents/MacOS/kea-cli"
 
 cp Icon/AppIcon.icns "$APP/Contents/Resources/"
 

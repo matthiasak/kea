@@ -22,7 +22,12 @@ const excerpt_len = 1600;
 pub fn isPdfUrl(u: []const u8) bool {
     if (std.ascii.startsWithIgnoreCase(u, "data:application/pdf")) return true;
     const p = url.Parts.parse(u) orelse return false;
-    return std.ascii.endsWithIgnoreCase(p.path, ".pdf");
+    if (std.ascii.endsWithIgnoreCase(p.path, ".pdf")) return true;
+    if (p.host) |h| {
+        if ((std.ascii.eqlIgnoreCase(h, "arxiv.org") or std.ascii.endsWithIgnoreCase(h, ".arxiv.org")) and
+            std.ascii.startsWithIgnoreCase(p.path, "/pdf/")) return true;
+    }
+    return false;
 }
 
 pub fn isPdfWebView(wv: objc.Object) bool {
@@ -141,6 +146,14 @@ fn finish(a: std.mem.Allocator, all: []const u8, heads: []const Section, starts:
     for (heads, 0..) |h, i| try out.append(a, .{ .heading = h.heading, .page = h.page, .excerpt = excerptAt(all, starts, i) });
 }
 
+fn outlineDestination(item: objc.Object) ?objc.Object {
+    if (objc.msg(?objc.Object, item, "destination", .{})) |d| return d;
+    if (!objc.msg(objc.BOOL, item, "respondsToSelector:", .{objc.sel("action")})) return null;
+    const act = objc.msg(?objc.Object, item, "action", .{}) orelse return null;
+    if (!objc.msg(objc.BOOL, act, "respondsToSelector:", .{objc.sel("destination")})) return null;
+    return objc.msg(?objc.Object, act, "destination", .{});
+}
+
 fn outlineSections(a: std.mem.Allocator, doc: objc.Object, all: []const u8, spans: []const Span, out: *std.ArrayList(Section)) !void {
     var root = objc.msg(?objc.Object, doc, "outlineRoot", .{}) orelse return;
     if (objc.msg(objc.NSUInteger, root, "numberOfChildren", .{}) == 1) {
@@ -154,7 +167,7 @@ fn outlineSections(a: std.mem.Allocator, doc: objc.Object, all: []const u8, span
         if (heads.items.len >= max_sections) break;
         const item = objc.msg(objc.Object, root, "childAtIndex:", .{@as(objc.NSUInteger, i)});
         const label = std.mem.trim(u8, objc.fromNSString(objc.msg(?objc.Object, item, "label", .{})), " \t\r\n");
-        const dest = objc.msg(?objc.Object, item, "destination", .{}) orelse continue;
+        const dest = outlineDestination(item) orelse continue;
         const pg = objc.msg(?objc.Object, dest, "page", .{}) orelse continue;
         const page = objc.msg(objc.NSUInteger, doc, "indexForPage:", .{pg}) + 1;
         const span = for (spans) |s| {
@@ -244,7 +257,7 @@ pub fn readParsed(wv: objc.Object, a: std.mem.Allocator, address: ?[]const u8, f
 /// page_text adapter: false if `t` is not a PDF tab; else reads it and calls `then` with a page_text.Read.
 pub fn readTab(t: *Tab, a: std.mem.Allocator, address: ?[]const u8, ctx: *anyopaque, then: page_text.Then) bool {
     const wv = t.web orelse return false;
-    if (!isPdfTab(t)) return false;
+    if (!isPdfWebView(wv) and !isPdfUrl(address orelse t.url())) return false;
     readWebViewPdf(wv, a, address, t.label(), ctx, then);
     return true;
 }
@@ -296,7 +309,12 @@ fn deliver(a: std.mem.Allocator, address: ?[]const u8, ctx: *anyopaque, then: @F
         .parsed => |f| f(ctx, parsed),
         .read => |f| {
             const p = parsed orelse return f(ctx, null);
-            f(ctx, page_text.shaped(a, p.title, address, p.text, p.links, page_text.limit) catch null);
+            var r = page_text.shaped(a, p.title, address, p.text, p.links, page_text.limit) catch return f(ctx, null);
+            r.kind = .pdf;
+            r.pdf_pages = p.pages;
+            r.pdf_sections = p.sections;
+            if (p.pages > max_pages) r.cut = true;
+            f(ctx, r);
         },
     }
 }
@@ -369,6 +387,10 @@ test "isHeading and isPdfUrl" {
     try std.testing.expect(!isHeading("2 kea went home"));
     try std.testing.expect(!isHeading("Abstracting things"));
     try std.testing.expect(isPdfUrl("https://arxiv.org/pdf/1.PDF"));
+    try std.testing.expect(isPdfUrl("https://arxiv.org/pdf/2501.12345"));
+    try std.testing.expect(isPdfUrl("https://export.arxiv.org/pdf/2501.12345v1"));
+    try std.testing.expect(!isPdfUrl("https://arxiv.org/abs/2501.12345"));
+    try std.testing.expect(!isPdfUrl("https://notarxiv.org/pdf/2501.12345"));
     try std.testing.expect(isPdfUrl("file:///tmp/a.pdf"));
     try std.testing.expect(!isPdfUrl("https://example.com/a.html"));
 }

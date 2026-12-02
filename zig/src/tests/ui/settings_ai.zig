@@ -72,3 +72,30 @@ test "settings AI retry stepper defaults to 10 and updates ai_retries" {
     try t.expectEqual(@as(u32, 11), b.prefs.aiRetryLimit());
     try t.expect(f.tester.hasText("11 times"));
 }
+
+test "settings AI coding-agent switches default safely and toggle prefs" {
+    var f: Fixture = undefined;
+    try f.init(gpa, .{});
+    defer f.deinit();
+    const b = f.browser;
+    try t.expect(b.prefs.agent_api);
+    try t.expect(!b.prefs.agent_mutations);
+    app.settings.open(b, .ai);
+    f.tester.settle(1);
+    try t.expect(f.tester.hasText("Local coding-agent API"));
+    try t.expect(f.tester.hasText("Allow gated edits from coding agents"));
+
+    try clickControl(&f, .switch_toggle, "Allow gated edits from coding agents");
+    f.tester.settle(1);
+    try t.expect(b.prefs.agent_mutations);
+
+    try clickControl(&f, .switch_toggle, "Local coding-agent API");
+    f.tester.settle(1);
+    try t.expect(!b.prefs.agent_api);
+    try t.expect(!f.tester.hasText("Allow gated edits from coding agents"));
+
+    try clickControl(&f, .switch_toggle, "Local coding-agent API");
+    f.tester.settle(1);
+    try t.expect(b.prefs.agent_api);
+    try t.expect(f.tester.hasText("Allow gated edits from coding agents"));
+}

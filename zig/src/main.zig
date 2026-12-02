@@ -261,4 +261,8 @@ test {
     _ = @import("chrome/compact_bar.zig");
     _ = @import("chrome/debug_hud.zig");
     _ = @import("chrome/debug_hud_tools.zig");
+    _ = @import("agent/policy.zig");
+    _ = @import("agent/gather.zig");
+    _ = @import("agent/handler.zig");
+    _ = @import("agent/server.zig");
 }

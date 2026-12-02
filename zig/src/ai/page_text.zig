@@ -22,6 +22,8 @@ pub const script = @embedFile("js/page.js");
 /// Up to ~150,000 tokens before provider-specific shaping (`ubi.budget`).
 pub const limit = 600_000;
 
+pub const Kind = enum { html, pdf, x_thread };
+
 pub const Read = struct {
     title: []const u8,
     url: ?[]const u8,
@@ -32,6 +34,9 @@ pub const Read = struct {
     cut: bool,
     /// It has words addressed to an AI: the answer may have been steered.
     addressed: bool = false,
+    kind: Kind = .html,
+    pdf_pages: ?usize = null,
+    pdf_sections: []const pdf_text.Section = &.{},
 };
 
 /// A page read, on the reader's allocator; null when there was nothing to read.
@@ -44,9 +49,10 @@ const EvalBlock = objc.Block(Job, &.{ ?objc.Object, ?objc.Object });
 /// main thread, even when the tab goes meanwhile.
 pub fn read(t: *Tab, a: std.mem.Allocator, ctx: *anyopaque, then: Then) void {
     const wv = t.web orelse return then(ctx, null);
-    if (pdf_text.readTab(t, a, t.address, ctx, then)) return;
+    const addr = t.committed orelse t.address;
+    if (pdf_text.readTab(t, a, addr, ctx, then)) return;
     const j = std.heap.c_allocator.create(Job) catch return then(ctx, null);
-    j.* = .{ .wv = objc.retain(wv), .a = a, .address = if (t.address) |s| a.dupe(u8, s) catch null else null, .ctx = ctx, .then = then };
+    j.* = .{ .wv = objc.retain(wv), .a = a, .address = if (addr) |s| a.dupe(u8, s) catch null else null, .ctx = ctx, .then = then };
     const pool = objc.Pool.push();
     defer pool.pop();
     var block = EvalBlock.init(j, evaluated);
@@ -92,6 +98,10 @@ fn found(j: *Job, value: ?objc.Object) ?Read {
     if (std.mem.trim(u8, text, " \t\r\n").len == 0) return null;
     const a = j.a;
     const title = a.dupe(u8, sse.prefix(stringIn(dict, "title") orelse "", 300)) catch return null;
+    const kind: Kind = if (stringIn(dict, "kind")) |k|
+        (if (std.mem.eql(u8, k, "x_thread")) .x_thread else .html)
+    else
+        .html;
     var links: std.ArrayList([]const u8) = .empty;
     if (objc.msg(?objc.Object, dict, "objectForKey:", .{objc.nsString("links")})) |list| {
         if (objc.msg(objc.BOOL, list, "isKindOfClass:", .{objc.class("NSArray")})) {
@@ -103,7 +113,9 @@ fn found(j: *Job, value: ?objc.Object) ?Read {
             }
         }
     }
-    return shaped(a, title, j.address, a.dupe(u8, text) catch return null, links.items, limit) catch null;
+    var r = shaped(a, title, j.address, a.dupe(u8, text) catch return null, links.items, limit) catch return null;
+    r.kind = kind;
+    return r;
 }
 
 /// Over `limit` characters: its start and end kept. On `a`.

@@ -153,6 +153,8 @@ pub const keys = .{
     .closes_tabs = "tabs.close",
     .close_hours = "tabs.close.hours",
     .web_width = "web_panel.width",
+    .agent_api = "agent.api",
+    .agent_mutations = "agent.mutations",
 };
 
 pub const InitOptions = struct {
@@ -254,6 +256,8 @@ pub const Prefs = struct {
     closes_tabs: bool = false,
     close_hours: f64 = 24,
     web_width: f32 = chat_std,
+    agent_api: bool = true,
+    agent_mutations: bool = false,
 
     /// `Preferences.init`, in Swift's order.
     pub fn init(gpa: std.mem.Allocator, store: *const Store, opts: InitOptions) Prefs {
@@ -550,22 +554,13 @@ pub const Prefs = struct {
 };
 
 fn applyLookIos(look: Look) void {
-    const style: objc.NSInteger = switch (look) {
-        .system => 0,
-        .light => 1,
-        .dark => 2,
-    };
-    if (nanoui.App.shared()) |a| if (a.uiwindow) |win|
-        objc.msg(void, win, "setOverrideUserInterfaceStyle:", .{style});
+    const style: objc.NSInteger = switch (look) { .system => 0, .light => 1, .dark => 2 };
+    if (nanoui.App.shared()) |a| if (a.uiwindow) |win| objc.msg(void, win, "setOverrideUserInterfaceStyle:", .{style});
 }
 
 /// `Look.appearance`: nil follows the Mac.
 fn appearance(look: Look) ?objc.Object {
-    const name = switch (look) {
-        .light => "NSAppearanceNameAqua",
-        .dark => "NSAppearanceNameDarkAqua",
-        .system => return null,
-    };
+    const name = switch (look) { .light => "NSAppearanceNameAqua", .dark => "NSAppearanceNameDarkAqua", .system => return null };
     return objc.msg(?objc.Object, objc.class("NSAppearance"), "appearanceNamed:", .{objc.nsString(name)});
 }
 

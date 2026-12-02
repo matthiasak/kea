@@ -37,6 +37,8 @@ pub const Options = struct {
     scheme_handler: ?objc.Object = null,
     /// A test run weighed and timed: hidden pages slowed as the shipped app slows them.
     measuring: bool = false,
+    /// Local coding-agent Unix socket path override (tests).
+    agent_socket: ?[]const u8 = null,
 };
 
 pub const Kea = struct {
@@ -88,6 +90,10 @@ pub const Kea = struct {
     /// Chrome extensions (`Extensions.shared`, ext/controller.zig): only on
     /// macOS 15.4 and later, never headless.
     ext: ?*@import("../ext/controller.zig").Extensions = null,
+    /// Local coding-agent Unix socket server (macOS only).
+    agent: ?*@import("../agent/server.zig").Server = null,
+    /// Optional mutation gate override for tests.
+    agent_gate: ?@import("../agent/policy.zig").Gate = null,
     /// Temporary CSV written by `passwords/apple.zig` `move`, removed at quit.
     moved_csv: ?[]u8 = null,
     launch_t0: f64 = 0,
@@ -173,6 +179,7 @@ pub const Kea = struct {
         self.sync.shortcuts_changed = shortcutsChanged;
         // AppleScript reads this app's windows (app/scripting.zig).
         if (ui_app != null) @import("scripting.zig").install(self);
+        self.syncAgentServer();
         self.launch_create_ms = (nanoui.ui.clock.now() - t_start) * 1000.0;
         return self;
     }
@@ -186,6 +193,10 @@ pub const Kea = struct {
         @import("menus.zig").uninstall(self);
         self.swipe.stop();
         @import("scripting.zig").uninstall(self);
+        if (self.agent) |srv| {
+            self.agent = null;
+            srv.stop();
+        }
         self.links.deinit(self.gpa);
         // The small windows' pages are tabs of no window's: they go first.
         @import("../web/little.zig").closeAll(self);
@@ -227,6 +238,17 @@ pub const Kea = struct {
         self.prefs.deinit();
         self.store.deinit();
         self.gpa.destroy(self);
+    }
+
+    pub fn syncAgentServer(self: *Kea) void {
+        if (comptime platform.is_ios) return;
+        const want = !self.opts.headless and (self.opts.root == null or self.opts.agent_socket != null) and self.prefs.agent_api;
+        if (want) {
+            if (self.agent == null) self.agent = @import("../agent/server.zig").start(self, self.opts.agent_socket) catch null;
+        } else if (self.agent) |srv| {
+            self.agent = null;
+            srv.stop();
+        }
     }
 
     /// What quitting must not lose (`applicationWillTerminate`, Links.swift:52-60):

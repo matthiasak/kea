@@ -83,6 +83,8 @@ const swift_defaults = .{
     .{ "tabs.close", "closes_tabs", false },
     .{ "tabs.close.hours", "close_hours", @as(f64, 24) },
     .{ "web_panel.width", "web_width", @as(f32, 380) },
+    .{ "agent.api", "agent_api", true },
+    .{ "agent.mutations", "agent_mutations", false },
 };
 
 fn expectPref(want: anytype, got: anytype) !void {
@@ -240,4 +242,22 @@ test "ai_retries default, persistence round-trip, and clamping" {
     defer high.deinit();
     try testing.expectEqual(@as(f64, 20), high.ai_retries);
     try testing.expectEqual(@as(u32, 20), high.aiRetryLimit());
+}
+
+test "agent_api and agent_mutations defaults and persistence" {
+    const gpa = testing.allocator;
+    var t = try Temp.init(gpa);
+    defer t.deinit(gpa);
+    var store = try Store.init(gpa, t.root, t.suite);
+    defer store.deinit();
+    var p = Prefs.init(gpa, &store, .{ .testing = true });
+    defer p.deinit();
+    try testing.expect(p.agent_api);
+    try testing.expect(!p.agent_mutations);
+    p.set("agent_api", false);
+    p.set("agent_mutations", true);
+    var q = Prefs.init(gpa, &store, .{ .testing = true });
+    defer q.deinit();
+    try testing.expect(!q.agent_api);
+    try testing.expect(q.agent_mutations);
 }

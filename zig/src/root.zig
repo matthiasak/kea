@@ -97,3 +97,7 @@ pub const sleep = @import("web/sleep.zig");
 pub const inspector = @import("web/inspector.zig");
 pub const debug_hud = @import("chrome/debug_hud.zig");
 pub const Temp = @import("tests/temp.zig").Temp;
+pub const agent_policy = @import("agent/policy.zig");
+pub const agent_gather = @import("agent/gather.zig");
+pub const agent_handler = @import("agent/handler.zig");
+pub const agent_server = @import("agent/server.zig");

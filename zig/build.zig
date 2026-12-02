@@ -133,6 +133,17 @@ pub fn build(b: *std.Build) void {
         return;
     }
     b.installArtifact(exe);
+    const cli_exe = b.addExecutable(.{
+        .name = "kea-cli",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/cli/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    b.installArtifact(cli_exe);
+    b.step("cli", "Build the kea-cli coding-agent helper").dependOn(&b.addInstallArtifact(cli_exe, .{}).step);
     const run_exe = b.addRunArtifact(exe);
     run_exe.addPassthruArgs();
     b.step("run", "Run Kea").dependOn(&run_exe.step);

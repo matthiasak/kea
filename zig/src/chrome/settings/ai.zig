@@ -89,6 +89,16 @@ pub fn view(b: *Browser, c: *ui.Context, p: *const Palette) void {
             ui.end(c);
         }
     }
+    if (comptime !@import("../../sys/platform.zig").is_ios) {
+        plate.cardBox(c, p);
+        defer ui.end(c);
+        if (frame.prefLine(b, c, p, "agent_api", "Local coding-agent API", "Let on-machine coding agents read open tabs, page/PDF content, bookmarks, and history over a local socket. Private tabs stay hidden"))
+            b.kea.syncAgentServer();
+        if (b.prefs.agent_api) {
+            frame.rule(c, p);
+            _ = frame.prefLine(b, c, p, "agent_mutations", "Allow gated edits from coding agents", "Off by default. Even when enabled, every tab or bookmark edit asks for confirmation");
+        }
+    }
     if (!disclose.begin(c, 0x6b65_612e_6169_626c, b.prefs.ai, motion.settle)) return;
     defer disclose.end(c);
     ui.column(c, .{ .width = .fill, .gap = 18 });

@@ -15,11 +15,14 @@ pub extern "c" fn dispatch_get_global_queue(identifier: isize, flags: usize) Que
 
 /// `DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` and what a source takes and says.
 pub extern "c" const _dispatch_source_type_memorypressure: anyopaque;
+pub extern "c" const _dispatch_source_type_read: anyopaque;
+pub extern "c" const _dispatch_source_type_write: anyopaque;
 pub const pressure_warning: usize = 2;
 pub const pressure_critical: usize = 4;
 pub extern "c" fn dispatch_source_create(kind: *const anyopaque, handle: usize, mask: usize, queue: Queue) ?*anyopaque;
 pub extern "c" fn dispatch_set_context(object: *anyopaque, ctx: ?*anyopaque) void;
 pub extern "c" fn dispatch_source_set_event_handler_f(source: *anyopaque, handler: Work) void;
+pub extern "c" fn dispatch_source_set_cancel_handler_f(source: *anyopaque, handler: Work) void;
 pub extern "c" fn dispatch_source_get_data(source: *anyopaque) usize;
 pub extern "c" fn dispatch_source_cancel(source: *anyopaque) void;
 pub extern "c" fn dispatch_resume(object: *anyopaque) void;
