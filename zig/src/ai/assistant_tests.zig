@@ -340,10 +340,12 @@ test "assistant_tools HTTP 400 falls back without burning retries" {
     const a = try Assistant.create(rig.ai, null, false);
     defer a.destroy();
     a.send("Check tools", ai.ollama, "m");
-    try t.expectEqual(@as(u32, 3), mock.calls);
+    try t.expectEqual(@as(u32, 4), mock.calls);
     try t.expect(mock.web_flags[0] and mock.tool_flags[0]);
     try t.expect(!mock.web_flags[1] and mock.tool_flags[1]);
-    try t.expect(!mock.web_flags[2] and !mock.tool_flags[2]);
+    try t.expect(mock.web_flags[2] and !mock.tool_flags[2]);
+    try t.expect(!mock.web_flags[3] and !mock.tool_flags[3]);
+    try t.expect(rig.ai.isNoWebWithTools(ai.ollama.id, "m"));
     try t.expect(rig.ai.isNoWebSearch(ai.ollama.id, "m"));
     try t.expect(rig.ai.isNoTools(ai.ollama.id, "m"));
     try t.expectEqualStrings("Plain answer.", a.chat.turns[0].answer);

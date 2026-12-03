@@ -385,9 +385,10 @@ fn aiSearchDone(ctx: ?*anyopaque, codes: []const store.CodeEntry, used_web_searc
     }
     if (err_msg) |em| {
         s.ai_note = run_a.dupe(u8, utf8Prefix(em, 140)) catch s.ai_note;
-    } else if (used_web_search) {
+    } else {
         const prov = if (s.provider_name.len > 0) s.provider_name else "AI";
-        s.ai_note = std.fmt.allocPrint(run_a, "{s} web search · {d} code{s}", .{ prov, added, if (added == 1) "" else "s" }) catch s.ai_note;
+        const kind = if (used_web_search) " web search" else "";
+        s.ai_note = std.fmt.allocPrint(run_a, "{s}{s} · {d} code{s}", .{ prov, kind, added, if (added == 1) "" else "s" }) catch s.ai_note;
     }
     maybeBeginTrials(act.t, s);
 }

@@ -38,10 +38,10 @@ fn paramSchema(a: A, param: []const u8, desc: []const u8) !Value {
 }
 
 pub fn toolsFor(a: A, wire: ai.Wire) !Value {
-    return (try toolsForWithPlugins(a, wire, true, false)).?;
+    return (try toolsForWithPlugins(a, wire, true, false, false)).?;
 }
 
-pub fn toolsForWithPlugins(a: A, wire: ai.Wire, browser_tools: bool, web_search: bool) !?Value {
+pub fn toolsForWithPlugins(a: A, wire: ai.Wire, browser_tools: bool, web_search: bool, url_context: bool) !?Value {
     if (!browser_tools and !web_search) return null;
     var list = Array.init(a);
     if (browser_tools) {
@@ -86,9 +86,11 @@ pub fn toolsForWithPlugins(a: A, wire: ai.Wire, browser_tools: bool, web_search:
             var gs: ObjectMap = .empty;
             try gs.put(a, "googleSearch", .{ .object = .empty });
             try wrap.append(.{ .object = gs });
-            var uc: ObjectMap = .empty;
-            try uc.put(a, "urlContext", .{ .object = .empty });
-            try wrap.append(.{ .object = uc });
+            if (url_context) {
+                var uc: ObjectMap = .empty;
+                try uc.put(a, "urlContext", .{ .object = .empty });
+                try wrap.append(.{ .object = uc });
+            }
         }
         return .{ .array = wrap };
     }

@@ -220,6 +220,10 @@ fn emitTools(a: std.mem.Allocator, r: *Reader, v: std.json.Value, ctx: *anyopaqu
 /// An error sent inside the stream, as Anthropic and OpenRouter do; its
 /// words on `a`.
 pub fn failure(a: std.mem.Allocator, v: std.json.Value, event: []const u8, key: ?[]const u8) ?Failure {
+    if (field(v, "promptFeedback")) |pf| if (string(field(pf, "blockReason"))) |reason| {
+        const msg = std.fmt.allocPrint(a, "Blocked by provider ({s})", .{prefix(reason, 60)}) catch "Blocked by provider";
+        return .{ .http = .{ .status = 451, .said = msg } };
+    };
     const err = field(v, "error");
     if (!(std.mem.eql(u8, event, "error") or std.mem.eql(u8, string(field(v, "type")) orelse "", "error") or err != null)) return null;
     const words = string(if (err) |e| field(e, "message") else null) orelse string(err) orelse "";

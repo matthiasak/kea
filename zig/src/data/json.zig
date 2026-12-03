@@ -311,6 +311,26 @@ test "SwiftDate now is within 2 s of unix now − 978307200" {
     try std.testing.expectEqual(@as(f64, 978307200), toUnix(0));
 }
 
+/// Index of the closing `close_ch` matching `open_ch` at `open_idx`, skipping
+/// quoted strings and escapes; null if unbalanced.
+pub fn matchingSpan(s: []const u8, open_idx: usize, open_ch: u8, close_ch: u8) ?usize {
+    if (open_idx >= s.len or s[open_idx] != open_ch) return null;
+    var depth: usize = 0;
+    var in_str = false;
+    var esc = false;
+    for (s[open_idx..], open_idx..) |ch, i| {
+        if (in_str) {
+            if (esc) esc = false else if (ch == '\\') esc = true else if (ch == '"') in_str = false;
+            continue;
+        }
+        if (ch == '"') in_str = true else if (ch == open_ch) depth += 1 else if (ch == close_ch) {
+            depth -= 1;
+            if (depth == 0) return i;
+        }
+    }
+    return null;
+}
+
 test "nil optionals are omitted" {
     const Bookmark = struct { id: Uuid, title: []const u8, url: ?[]const u8 = null, children: ?[]const u8 = null };
     const out = try encode(std.testing.allocator, Bookmark{ .id = Uuid.first, .title = "Folder" });

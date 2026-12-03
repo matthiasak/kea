@@ -51,6 +51,100 @@ fn isReasoningModel(model: []const u8) bool {
         std.mem.startsWith(u8, model, "o4") or std.mem.startsWith(u8, model, "gpt-5");
 }
 
+fn isOpenRouterThinking(model: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(model, "google/gemini-2.5") or
+        std.ascii.startsWithIgnoreCase(model, "google/gemini-3") or
+        std.ascii.startsWithIgnoreCase(model, "google/gemini-4") or
+        std.ascii.startsWithIgnoreCase(model, "openai/o") or
+        std.ascii.startsWithIgnoreCase(model, "openai/gpt-5");
+}
+
+const GeminiFamily = enum { level_no_minimal, level_with_minimal, budget, legacy };
+const GeminiThinking = struct { thinkingLevel: ?[]const u8 = null, thinkingBudget: ?u32 = null };
+
+fn geminiName(raw: []const u8) []const u8 {
+    return if (std.ascii.startsWithIgnoreCase(raw, "models/")) raw[7..] else raw;
+}
+
+fn geminiFamily(raw: []const u8) GeminiFamily {
+    const m = geminiName(raw);
+    if (std.ascii.startsWithIgnoreCase(m, "gemini-4") or std.ascii.startsWithIgnoreCase(m, "gemini-5")) return .level_no_minimal;
+    if (std.ascii.startsWithIgnoreCase(m, "gemini-3")) {
+        if (std.ascii.startsWithIgnoreCase(m, "gemini-3.6") or
+            std.ascii.startsWithIgnoreCase(m, "gemini-3.5") or
+            std.ascii.startsWithIgnoreCase(m, "gemini-3.1-flash") or
+            std.ascii.startsWithIgnoreCase(m, "gemini-3-flash"))
+            return .level_with_minimal;
+        return .level_no_minimal;
+    }
+    if (std.ascii.startsWithIgnoreCase(m, "gemini-robotics-er-2")) return .level_with_minimal;
+    if (std.ascii.startsWithIgnoreCase(m, "gemini-2.5")) return .budget;
+    if (std.ascii.startsWithIgnoreCase(m, "gemini-") and std.ascii.endsWithIgnoreCase(m, "-latest")) return .level_no_minimal;
+    return .legacy;
+}
+
+fn geminiSupportsUrlContext(raw: []const u8, fam: GeminiFamily) bool {
+    const m = geminiName(raw);
+    return switch (fam) {
+        .legacy => false,
+        .level_no_minimal => !std.ascii.startsWithIgnoreCase(m, "gemini-3-pro"),
+        .level_with_minimal, .budget => true,
+    };
+}
+
+fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0 or needle.len > haystack.len) return false;
+    for (0..haystack.len - needle.len + 1) |i| if (std.ascii.eqlIgnoreCase(haystack[i .. i + needle.len], needle)) return true;
+    return false;
+}
+
+fn geminiThinking(raw: []const u8, fam: GeminiFamily, thinking: ?u32, effort: ?@import("../data/prefs.zig").AiEffort) ?GeminiThinking {
+    const m = geminiName(raw);
+    switch (fam) {
+        .legacy => return null,
+        .budget => {
+            const want = thinking orelse (if (effort) |e| e.budget() else return null);
+            const is_pro = containsIgnoreCase(m, "pro");
+            const is_lite = containsIgnoreCase(m, "flash-lite");
+            const budget: u32 = if (want == 0)
+                (if (is_pro) 128 else 0)
+            else if (is_lite)
+                @max(want, 512)
+            else
+                want;
+            return .{ .thinkingBudget = budget };
+        },
+        .level_no_minimal, .level_with_minimal => {
+            if (thinking) |t| if (t == 0) {
+                return .{ .thinkingLevel = if (fam == .level_with_minimal) "minimal" else "low" };
+            };
+            const Effort = @import("../data/prefs.zig").AiEffort;
+            const eff: Effort = effort orelse blk: {
+                const t = thinking orelse return null;
+                break :blk if (t <= 2048) Effort.low else if (t <= 6144) Effort.medium else if (t <= 12288) Effort.high else Effort.max;
+            };
+            const supports_xhigh = std.ascii.startsWithIgnoreCase(m, "gemini-4-neon") or
+                std.ascii.startsWithIgnoreCase(m, "gemini-4-hydrogen");
+            const no_medium = std.ascii.startsWithIgnoreCase(m, "gemini-3-pro");
+            const level: []const u8 = switch (eff) {
+                .low => "low",
+                .medium => if (no_medium) "high" else "medium",
+                .high => "high",
+                .max => if (supports_xhigh) "xhigh" else "high",
+            };
+            return .{ .thinkingLevel = level };
+        },
+    }
+}
+
+fn geminiMaxOutputTokens(fam: GeminiFamily, max_tokens: u32, cfg: ?GeminiThinking) u32 {
+    return switch (fam) {
+        .legacy => max_tokens,
+        .level_no_minimal, .level_with_minimal => @max(max_tokens, 65536),
+        .budget => if (cfg != null and cfg.?.thinkingBudget == 0) max_tokens else @max(max_tokens, 65536),
+    };
+}
+
 /// Where the answer goes. `done` comes once, last — unless the stream is
 /// cancelled first, when nothing more comes at all. Strings are borrowed
 /// for the call.
@@ -126,11 +220,16 @@ pub fn request(m: *const ai.Ai, a: std.mem.Allocator, q: Ask) (error{ RefusedHos
         .openAI => {
             address = try join(a, base, "chat/completions");
             const said = try client_messages.openAI(a, q.system, q.messages);
+            const out_tokens: u32 = if ((p.is("openAI") and isReasoningModel(q.model)) or
+                (p.is("openRouter") and isOpenRouterThinking(q.model)))
+                @max(q.max_tokens, 16384)
+            else
+                q.max_tokens;
             body = try json.encode(a, .{
                 .model = q.model,
                 .stream = true,
                 .messages = said,
-                .tools = try client_messages.toolsForWithPlugins(a, .openAI, q.tools, false),
+                .tools = try client_messages.toolsForWithPlugins(a, .openAI, q.tools, false, false),
                 .plugins = if (p.is("openRouter") and q.web_search) @as(?[]const struct { id: []const u8 }, &.{.{ .id = "web" }}) else null,
                 .reasoning = if (p.is("openRouter") and q.effort != null) @as(?struct { effort: []const u8 }, .{ .effort = q.effort.?.apiName() }) else null,
                 .reasoning_effort = if (p.is("openAI") and q.effort != null and isReasoningModel(q.model)) @as(?[]const u8, q.effort.?.apiName()) else null,
@@ -138,8 +237,8 @@ pub fn request(m: *const ai.Ai, a: std.mem.Allocator, q: Ask) (error{ RefusedHos
                 .provider = if (p.is("openRouter")) @as(?struct { zdr: bool }, .{ .zdr = true }) else null,
                 // A limit on the answer, for every one: OpenAI's own models
                 // take it under its newer name.
-                .max_completion_tokens = if (p.is("openAI")) @as(?u32, q.max_tokens) else null,
-                .max_tokens = if (p.is("openAI")) null else @as(?u32, q.max_tokens),
+                .max_completion_tokens = if (p.is("openAI")) @as(?u32, out_tokens) else null,
+                .max_tokens = if (p.is("openAI")) null else @as(?u32, out_tokens),
             });
         },
         .anthropic => {
@@ -151,7 +250,7 @@ pub fn request(m: *const ai.Ai, a: std.mem.Allocator, q: Ask) (error{ RefusedHos
                 .max_tokens = q.max_tokens,
                 .system = q.system,
                 .messages = said,
-                .tools = try client_messages.toolsForWithPlugins(a, .anthropic, q.tools, q.web_search),
+                .tools = try client_messages.toolsForWithPlugins(a, .anthropic, q.tools, q.web_search, false),
             });
         },
         .gemini => {
@@ -166,16 +265,18 @@ pub fn request(m: *const ai.Ai, a: std.mem.Allocator, q: Ask) (error{ RefusedHos
             const contents = try client_messages.gemini(a, q.messages);
             const sys = try a.alloc(Text, 1);
             sys[0] = .{ .text = q.system };
-            // Gemini counts its thinking in maxOutputTokens and sends nothing
-            // while it thinks. A budget, not a level: 2.5 models refuse
-            // thinkingLevel, and 3.x models take a budget too.
+            // Gemini 2.5/3/4 count thinking against maxOutputTokens (65,536 cap).
+            // Low caps starve reasoning (MAX_TOKENS); control effort via thinkingLevel
+            // on Gemini 3/4 and thinkingBudget on Gemini 2.5.
+            const fam = geminiFamily(q.model);
+            const tcfg = geminiThinking(q.model, fam, q.thinking, q.effort);
             body = try json.encode(a, .{
                 .systemInstruction = Parts{ .parts = sys },
                 .contents = contents,
-                .tools = try client_messages.toolsForWithPlugins(a, .gemini, q.tools, q.web_search),
+                .tools = try client_messages.toolsForWithPlugins(a, .gemini, q.tools, q.web_search, geminiSupportsUrlContext(q.model, fam)),
                 .generationConfig = .{
-                    .maxOutputTokens = if (q.thinking) |t| (if (t > 1024 and q.max_tokens < t + 8192) t + 8192 else q.max_tokens) else q.max_tokens,
-                    .thinkingConfig = if (q.thinking) |t| @as(?struct { thinkingBudget: u32 }, .{ .thinkingBudget = t }) else null,
+                    .maxOutputTokens = geminiMaxOutputTokens(fam, q.max_tokens, tcfg),
+                    .thinkingConfig = tcfg,
                 },
             });
         },

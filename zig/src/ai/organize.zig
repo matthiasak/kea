@@ -125,29 +125,18 @@ pub fn opening(a: A, list: []const Site, instruction: []const u8, fence: []const
 /// The trust boundary: only ids of existing bookmarks survive, and no
 /// address is ever taken from the model.
 pub fn proposal(gpa: A, answer: []const u8, base: []const Bookmark, list: []const Bookmark, place: []const u8) !?*Proposal {
-    const open = std.mem.indexOfScalar(u8, answer, '{') orelse return null;
-    const close = std.mem.lastIndexOfScalar(u8, answer, '}') orelse return null;
-    if (open >= close) return null;
     const p = try gpa.create(Proposal);
     p.arena = .init(gpa);
     errdefer p.destroy();
     const a = p.arena.allocator();
-    const v = std.json.parseFromSliceLeaky(std.json.Value, a, answer[open .. close + 1], .{}) catch {
+    const v = parseProposalJson(a, answer) orelse {
         p.destroy();
         return null;
     };
-    if (v != .object) {
-        p.destroy();
-        return null;
-    }
     const groups_val = v.object.get("groups");
     const tree_val = v.object.get("tree");
     const has_groups = groups_val != null and groups_val.? == .array;
     const has_tree = tree_val != null and tree_val.? == .array;
-    if (!has_groups and !has_tree) {
-        p.destroy();
-        return null;
-    }
     const used = try a.alloc(bool, list.len);
     @memset(used, false);
     const B = Build{ .a = a, .list = list, .used = used };
@@ -179,6 +168,23 @@ pub fn proposal(gpa: A, answer: []const u8, base: []const Bookmark, list: []cons
     p.left_out = left;
     p.place = try a.dupe(u8, place);
     return p;
+}
+
+fn parseProposalJson(a: A, answer: []const u8) ?std.json.Value {
+    var pos: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, answer, pos, '{')) |open| {
+        if (json.matchingSpan(answer, open, '{', '}')) |close| {
+            if (std.json.parseFromSliceLeaky(std.json.Value, a, answer[open .. close + 1], .{})) |v| {
+                if (v == .object) {
+                    const g = v.object.get("groups");
+                    const tr = v.object.get("tree");
+                    if ((g != null and g.? == .array) or (tr != null and tr.? == .array)) return v;
+                }
+            } else |_| {}
+        }
+        pos = open + 1;
+    }
+    return null;
 }
 
 const Build = struct {
@@ -354,7 +360,7 @@ pub const Organizing = struct {
         one[0] = .{ .role = .user, .text = o.opening };
         // Gemini's own thinking on a list ran over the client's minute of
         // waiting for a byte, and used up the 8,192 tokens before the answer began.
-        o.asking.begin(o.m, .{ .provider = o.provider, .model = o.model, .system = o.system, .messages = one, .key = o.key, .max_tokens = 8192, .thinking = 1024 });
+        o.asking.begin(o.m, .{ .provider = o.provider, .model = o.model, .system = o.system, .messages = one, .key = o.key, .max_tokens = 8192, .thinking = 1024, .effort = .low });
     }
 
     fn end(o: *Organizing, out: Outcome) void {

@@ -77,7 +77,7 @@ pub fn ask(r: *Send) void {
     }
 
     const use_tools = r.m.prefs.ubi_tools and !r.m.isNoTools(r.provider.id, r.model) and r.round.count < 3;
-    const use_web_search = r.m.prefs.ai_web_search and !r.m.isNoWebSearch(r.provider.id, r.model);
+    const use_web_search = r.m.prefs.ai_web_search and !r.m.isNoWebSearch(r.provider.id, r.model) and !(use_tools and r.m.isNoWebWithTools(r.provider.id, r.model));
     const thinking: ?u32 = if (r.m.prefs.ai_thinking) r.m.prefs.ai_effort.budget() else 0;
     const effort = if (r.m.prefs.ai_thinking) r.m.prefs.ai_effort else null;
     r.round.asked_with_tools = use_tools;
@@ -103,7 +103,7 @@ pub fn ended(r: *Send) bool {
     if (r.asking.failure != null) {
         if (r.asking.http_status == 400 and r.round.count == 0) {
             if (r.round.asked_with_web_search) {
-                r.m.rememberNoWebSearch(r.provider.id, r.model);
+                if (r.round.asked_with_tools) r.m.rememberNoWebWithTools(r.provider.id, r.model) else r.m.rememberNoWebSearch(r.provider.id, r.model);
                 if (r.owner()) |self| if (self.live) |*l| l.answer.clearRetainingCapacity();
                 ask(r);
                 return true;

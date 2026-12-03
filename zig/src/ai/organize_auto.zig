@@ -79,7 +79,7 @@ const Job = struct {
         job.keying = false;
         const one = job.arena.allocator().alloc(client.Message, 1) catch return job.free();
         one[0] = .{ .role = .user, .text = job.opening };
-        job.asking.begin(job.m, .{ .provider = job.provider, .model = job.model, .system = job.system, .messages = one, .key = job.key, .max_tokens = 256, .thinking = if (job.m.prefs.ai_thinking) @as(?u32, 128) else null });
+        job.asking.begin(job.m, .{ .provider = job.provider, .model = job.model, .system = job.system, .messages = one, .key = job.key, .max_tokens = 1024, .thinking = if (job.m.prefs.ai_thinking) @as(?u32, 512) else 0, .effort = .low });
     }
 
     fn validReply(raw: *anyopaque, text: []const u8) bool {
@@ -295,21 +295,21 @@ fn cleanAddress(a: A, raw: ?[]const u8, fence: []const u8) ![]const u8 {
     return cleanText(a, u, 240, fence);
 }
 
-/// Parses the JSON object between the first `{` and last `}` into `PlaceSpec`.
+/// Parses the first valid balanced JSON object containing `"category"` into `PlaceSpec`.
 pub fn parseSpec(a: A, answer: []const u8) ?bm_cat.PlaceSpec {
-    const open = std.mem.indexOfScalar(u8, answer, '{') orelse return null;
-    const close = std.mem.lastIndexOfScalar(u8, answer, '}') orelse return null;
-    if (open >= close) return null;
-    const v = std.json.parseFromSliceLeaky(std.json.Value, a, answer[open .. close + 1], .{}) catch return null;
-    if (v != .object) return null;
-    const cat_raw = jsonString(v.object.get("category")) orelse return null;
-    const cat = bm_cat.norm(sse.prefix(cat_raw, 80)) orelse return null;
-    const cat_owned = a.dupe(u8, cat) catch return null;
-    return .{
-        .category = cat_owned,
-        .after_category = optCat(a, v.object.get("after_category"), cat_owned),
-        .before_category = optCat(a, v.object.get("before_category"), cat_owned),
-    };
+    var pos: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, answer, pos, '{')) |open| {
+        if (json.matchingSpan(answer, open, '{', '}')) |close| {
+            if (std.json.parseFromSliceLeaky(std.json.Value, a, answer[open .. close + 1], .{})) |v| {
+                if (v == .object) if (jsonString(v.object.get("category"))) |cat_raw| if (bm_cat.norm(sse.prefix(cat_raw, 80))) |cat| {
+                    const cat_owned = a.dupe(u8, cat) catch return null;
+                    return .{ .category = cat_owned, .after_category = optCat(a, v.object.get("after_category"), cat_owned), .before_category = optCat(a, v.object.get("before_category"), cat_owned) };
+                };
+            } else |_| {}
+        }
+        pos = open + 1;
+    }
+    return null;
 }
 
 fn jsonString(v: ?std.json.Value) ?[]const u8 {
@@ -340,6 +340,8 @@ test "parseSpec extracts category and optional neighbors" {
     const s2 = parseSpec(a, "{\"category\":\"Dev\",\"after_category\":\"dev\",\"before_category\":\"DEV\"}").?;
     try t.expect(s2.after_category == null);
     try t.expect(s2.before_category == null);
+    const s3 = parseSpec(a, "Using {category} schema:\n{\"category\":\"Chip Design\",\"after_category\":null,\"before_category\":null} done {ok}").?;
+    try t.expectEqualStrings("Chip Design", s3.category.?);
     try t.expect(parseSpec(a, "not json") == null);
     try t.expect(parseSpec(a, "{\"category\":\"   \"}") == null);
 }
@@ -414,8 +416,8 @@ test "schedule gates, placement, callback, and async cancel" {
     rig.prefs.setAIModel("m", "ollama");
     schedule(rig.ai, &marks, added, true);
     try t.expectEqual(@as(usize, 1), stub.calls);
-    try t.expectEqual(@as(u32, 256), stub.last_max_tokens);
-    try t.expectEqual(@as(?u32, 128), stub.last_thinking);
+    try t.expectEqual(@as(u32, 1024), stub.last_max_tokens);
+    try t.expectEqual(@as(?u32, 512), stub.last_thinking);
     const ai_pos = std.mem.indexOf(u8, stub.last_opening, "AI Research").?;
     const house_pos = std.mem.indexOf(u8, stub.last_opening, "Housing Search").?;
     try t.expect(ai_pos < house_pos);

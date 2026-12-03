@@ -31,7 +31,7 @@ test "organizer refuses Apply after the list changed" {
 
     const base = try bm.Bookmark.copy(a, marks.roots);
     const list = try listOf(a, base);
-    const answer = "Here you go: {\"tree\":[{\"folder\":\"  News  \",\"items\":[1,\" 3 \",1]},{\"folder\":\"Empty\",\"items\":[]}],\"remove\":[2,9,\"x\"]} done";
+    const answer = "Using {tree} format: {\"tree\":[{\"folder\":\"  News  \",\"items\":[1,\" 3 \",1]},{\"folder\":\"Empty\",\"items\":[]}],\"remove\":[2,9,\"x\"]} done {ok}";
     const p = (try org.proposal(t.allocator, answer, base, list, "on this Mac · Ollama · m")).?;
     try t.expectEqual(@as(usize, 1), p.tree.len);
     try t.expectEqualStrings("News", p.tree[0].title);
