@@ -31,7 +31,7 @@ pub fn clientWorld() objc.Object {
     return client_world.?;
 }
 /// Every relay name Kea registers (`Web.release`).
-pub const relay_names = [_][]const u8{ "keaScroll", "keaVeil", "keaForms", "keaImages", "keaStore", "keaPasskeys", "keaMiddle", "keaIcon", "keaReader" };
+pub const relay_names = [_][]const u8{ "keaScroll", "keaVeil", "keaForms", "keaImages", "keaStore", "keaPasskeys", "keaMiddle", "keaIcon", "keaReader", "keaShopping" };
 /// `HoveredLink.name`, in Kea's world only.
 pub const link_relay = "link";
 

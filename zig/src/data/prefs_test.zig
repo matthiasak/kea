@@ -45,6 +45,8 @@ const swift_defaults = .{
     .{ "ai.thinking", "ai_thinking", true },
     .{ "ai.effort", "ai_effort", prefs.AiEffort.high },
     .{ "ai.researcher", "ai_researcher", true },
+    .{ "ai.shopping", "ai_shopping", true },
+    .{ "ai.shopping.repo", "shopping_repo_url", "" },
     .{ "ai.retries", "ai_retries", @as(f64, 10) },
     .{ "ai.server", "ai_server", "http://127.0.0.1:8080/v1/" },
     .{ "commandbar", "command_bar", false },
@@ -260,4 +262,26 @@ test "agent_api and agent_mutations defaults and persistence" {
     defer q.deinit();
     try testing.expect(!q.agent_api);
     try testing.expect(q.agent_mutations);
+}
+
+test "ai_shopping and shopping_repo_url persistence and unsafe URL rejection" {
+    const gpa = testing.allocator;
+    var t = try Temp.init(gpa);
+    defer t.deinit(gpa);
+    var store = try Store.init(gpa, t.root, t.suite);
+    defer store.deinit();
+    var p = Prefs.init(gpa, &store, .{ .testing = true });
+    defer p.deinit();
+    try testing.expect(p.ai_shopping);
+    try testing.expectEqualStrings("", p.shopping_repo_url);
+    p.set("ai_shopping", false);
+    p.set("shopping_repo_url", "https://coupons.example.com/codes.json");
+    var q = Prefs.init(gpa, &store, .{ .testing = false });
+    defer q.deinit();
+    try testing.expect(!q.ai_shopping);
+    try testing.expectEqualStrings("https://coupons.example.com/codes.json", q.shopping_repo_url);
+    store.setString("ai.shopping.repo", "http://169.254.169.254/codes.json");
+    var r = Prefs.init(gpa, &store, .{ .testing = false });
+    defer r.deinit();
+    try testing.expectEqualStrings("", r.shopping_repo_url);
 }

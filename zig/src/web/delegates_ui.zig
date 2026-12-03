@@ -373,6 +373,7 @@ fn didClose(self: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
 /// kills its own process; behind another tab, the moment you come back.
 fn didTerminate(self: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
     const t = nav.tabOf(self) orelse return;
+    @import("../shopping/evaluator.zig").forget(t.serial);
     const b = t.browser orelse return;
     while (t.questions.items.len > 0) dialogs.answer(t.questions.items[0], false, null);
     if (t.id == b.active_id and !t.isBlank()) {

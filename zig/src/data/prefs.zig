@@ -137,6 +137,7 @@ pub const keys = .{
     .ai_thinking = "ai.thinking",
     .ai_effort = "ai.effort",
     .ai_researcher = "ai.researcher",
+    .ai_shopping = "ai.shopping", .shopping_repo_url = "ai.shopping.repo",
     .ai_retries = "ai.retries",
     .ai_provider = "ai.provider",
     .ai_server = "ai.server",
@@ -238,6 +239,7 @@ pub const Prefs = struct {
     ai_thinking: bool = true,
     ai_effort: AiEffort = .high,
     ai_researcher: bool = true,
+    ai_shopping: bool = true, shopping_repo_url: []u8 = &.{},
     ai_retries: f64 = 10,
     ai_provider: ?[]u8 = null,
     ai_server: []u8 = &.{},
@@ -263,6 +265,10 @@ pub const Prefs = struct {
     pub fn init(gpa: std.mem.Allocator, store: *const Store, opts: InitOptions) Prefs {
         var p: Prefs = .{ .gpa = gpa, .store = store, .opts = opts };
         inline for (@typeInfo(@TypeOf(keys)).@"struct".field_names) |name| p.read(name);
+        if (p.shopping_repo_url.len > 0 and !@import("../shopping/store.zig").isSafeRepoUrl(p.shopping_repo_url, opts.testing)) {
+            gpa.free(p.shopping_repo_url);
+            p.shopping_repo_url = &.{};
+        }
         // Before the first window, and not deferred.
         if (opts.app) |app| if (comptime platform.is_ios) applyLookIos(p.look) else objc.msg(void, app, "setAppearance:", .{appearance(p.look)});
         if (store.bool("sidebar") == null) {
@@ -305,6 +311,7 @@ pub const Prefs = struct {
         self.gpa.free(self.custom_engine);
         self.gpa.free(self.downloads);
         self.gpa.free(self.ai_server);
+        self.gpa.free(self.shopping_repo_url);
         if (self.ai_provider) |s| self.gpa.free(s);
         keywords_file.freeList(self.gpa, self.keywords);
         self.freeModels();

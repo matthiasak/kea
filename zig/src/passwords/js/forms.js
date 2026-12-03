@@ -137,6 +137,7 @@
   // for the password alone, and the name is what the browser saves it
   // under.
   function offer() {
+    if (window.__keaShoppingBusy) return;
     var both = pair();
     if (!both) {
       var box = named();
@@ -161,6 +162,7 @@
   }, true);
   // Plenty of sign-in buttons aren't in a form and never fire submit.
   document.addEventListener('click', function (e) {
+    if (window.__keaShoppingBusy) return;
     var el = e.target;
     if (!el || !el.closest) return;
     if (el.closest('button, input[type="submit"], [role="button"]')) {

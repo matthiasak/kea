@@ -19,6 +19,7 @@ const store_relay = @import("../ext/store_relay.zig");
 const forms = @import("../passwords/forms.zig");
 const passkeys = @import("../passwords/passkeys.zig");
 const platform = @import("../sys/platform.zig");
+const shopping = @import("../shopping/evaluator.zig");
 
 const scroll_script = @embedFile("js/scroll_relay.js");
 const middle_script = @embedFile("js/middle_relay.js");
@@ -35,7 +36,7 @@ pub const auto_scroll_script = @embedFile("js/auto_scroll.js");
 pub const auto_scroll_off = "window.__keaAutoScrollOff = true;";
 
 /// The handlers this tab's delegate answers, in Kea's world.
-const handled = [_][]const u8{ "keaScroll", "keaVeil", forms.name, "keaImages", "keaMiddle", config.link_relay };
+const handled = [_][]const u8{ "keaScroll", "keaVeil", forms.name, "keaImages", "keaMiddle", config.link_relay, shopping.name };
 
 fn controller(wv: objc.Object) objc.Object {
     return objc.msg(objc.Object, objc.msg(objc.Object, wv, "configuration", .{}), "userContentController", .{});
@@ -84,6 +85,7 @@ const Cached = struct {
     var passkeys_bridge: ?objc.Object = null;
     var gpc: ?objc.Object = null;
     var youtube_shield: ?objc.Object = null;
+    var shopping: ?objc.Object = null;
 };
 
 /// `WKUserInjectionTimeAtDocumentStart` = 0, `AtDocumentEnd` = 1.
@@ -119,7 +121,7 @@ pub fn arm(t: *Tab, css: []const u8) void {
     const prefs = &t.kea.prefs;
     var h = std.hash.Wyhash.init(0);
     h.update(t.veils);
-    h.update(&.{ @intFromBool(prefs.auto_scroll), @intFromBool(prefs.shows_links), @intFromBool(prefs.passkeys), @intFromBool(t.shy or prefs.gpc), @intFromBool(prefs.shielded) });
+    h.update(&.{ @intFromBool(prefs.auto_scroll), @intFromBool(prefs.shows_links), @intFromBool(prefs.passkeys), @intFromBool(t.shy or prefs.gpc), @intFromBool(prefs.shielded), @intFromBool(prefs.ai and prefs.ai_shopping), @intFromBool(t.shy) });
     const ext_gen: u64 = if (t.kea.ext) |x| (if (x.contexts.count() > 0) @import("../ext/external.zig").generation else 0) else 0;
     h.update(std.mem.asBytes(&ext_gen));
     const key = h.final() | 1;
@@ -139,6 +141,7 @@ pub fn arm(t: *Tab, css: []const u8) void {
     addCached(ucc, &Cached.forms_s, forms.script, false, true, w);
     addCached(ucc, &Cached.favicons_relay, favicons.relay_script, false, true, w);
     if (prefs.auto_scroll) addCached(ucc, &Cached.auto_scroll, auto_scroll_script, false, true, w);
+    if (prefs.ai and prefs.ai_shopping) addCached(ucc, &Cached.shopping, shopping.script, false, true, w);
     // Every frame: a swipe over an embedded map is the map's.
     if (comptime !platform.is_ios) {
         addCached(ucc, &Cached.swipe, swipe_script, true, false, w);
@@ -190,6 +193,26 @@ pub fn showsLinksChanged(b: *Browser) void {
         curtain_js.armFor(t, t.url());
         t.evaluate(if (on) link_script else "if (window.__keaLinks) window.__keaLinks.on = false;", .kea, null, 0);
     };
+}
+
+pub fn shoppingChanged(b: *Browser) void {
+    const on = b.kea.prefs.ai and b.kea.prefs.ai_shopping;
+    for (b.kea.browsers.items) |win| {
+        const parked = win.parkedTabs(win.gpa) catch continue;
+        defer win.gpa.free(parked);
+        for ([_][]const *Tab{ win.tabs.items, parked }) |list| for (list) |t| {
+            if (!on) shopping.forget(t.serial);
+            if (t.web == null) continue;
+            curtain_js.armFor(t, t.url());
+            if (on) {
+                t.evaluate("if (window.__keaShopping && window.__keaShopping.enable) window.__keaShopping.enable();", .kea, null, 0);
+                t.evaluate(shopping.script, .kea, null, 0);
+            } else {
+                t.evaluate(shopping.off_script, .kea, null, 0);
+            }
+        };
+        if (!on) win.redraw();
+    }
 }
 
 /// `Veiling.style`: a stylesheet put in before the document has a body.
@@ -253,6 +276,10 @@ pub fn received(t: *Tab, message: objc.Object) void {
     if (!isKind(body, "NSDictionary")) return;
     if (std.mem.eql(u8, name, store_relay.name)) return store_relay.received(t, body);
     if (std.mem.eql(u8, name, forms.name)) return @import("../passwords/form_relay.zig").received(t, body);
+    if (std.mem.eql(u8, name, shopping.name)) {
+        if (!main_frame or objc.msg(?objc.Object, message, "webView", .{}) != t.web) return;
+        return shopping.received(t, body);
+    }
     if (std.mem.eql(u8, name, "keaScroll")) {
         if (string(body, "side")) |side| return page_view.answer(t, std.mem.eql(u8, side, "free"));
         const y = number(body, "y") orelse return;

@@ -99,3 +99,30 @@ test "settings AI coding-agent switches default safely and toggle prefs" {
     try t.expect(b.prefs.agent_api);
     try t.expect(f.tester.hasText("Allow gated edits from coding agents"));
 }
+
+test "settings AI shopping toggle updates pref and rejects unsafe repo URL" {
+    var f: Fixture = undefined;
+    try f.init(gpa, .{});
+    defer f.deinit();
+    const b = f.browser;
+    b.prefs.set("ai", true);
+    app.settings.open(b, .ai);
+    f.tester.settle(1);
+    try t.expect(b.prefs.ai_shopping);
+    try t.expect(f.tester.hasText("Shopping Promo Codes"));
+
+    try clickControl(&f, .switch_toggle, "Shopping Promo Codes");
+    f.tester.settle(1);
+    try t.expect(!b.prefs.ai_shopping);
+
+    try clickControl(&f, .switch_toggle, "Shopping Promo Codes");
+    f.tester.settle(1);
+    try t.expect(b.prefs.ai_shopping);
+
+    b.settings.ai.repo_url.set("javascript:alert(1)");
+    f.tester.settle(1);
+    try clickControl(&f, .button, "Save");
+    f.tester.settle(1);
+    try t.expectEqualStrings("", b.prefs.shopping_repo_url);
+    try t.expect(f.tester.containsText("Use a public https:// JSON URL"));
+}

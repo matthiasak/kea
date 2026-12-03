@@ -204,6 +204,7 @@ pub const Tab = struct {
         self.browser = null;
         dialogs.dropAll(self);
         @import("../ai/researcher.zig").forget(self.serial);
+        @import("../shopping/evaluator.zig").forget(self.serial);
         self.discard();
         _ = live.remove(self.serial);
         for ([_]?[]u8{ self.pin, self.home, self.name, self.pending, self.address, self.committed, self.failure, self.picture, self.cover, self.draft, self.held_url, self.held_over }) |s| if (s) |owned| self.gpa.free(owned);
@@ -256,6 +257,7 @@ pub const Tab = struct {
     /// browser takes it off the stage first (`StageHost.forget`).
     pub fn discard(self: *Tab) void {
         self.built = false;
+        @import("../shopping/evaluator.zig").forget(self.serial);
         if (self.observer) |o| kvo.stop(o, self.web, self.observes_capture);
         self.observes_capture = false;
         self.observer = null;

@@ -32,6 +32,9 @@ pub const State = struct {
     server: ui.TextBuffer = .{},
     /// The cloud model's field, read from the prefs as a provider shows.
     model: ui.TextBuffer = .{},
+    repo_url: ui.TextBuffer = .{},
+    repo_sync: []u8 = &.{},
+    repo_error: ?[]const u8 = null,
     hint: ?[]u8 = null,
     source: Kind = .keychain,
     kind: Kind = .keychain,
@@ -49,6 +52,8 @@ pub const State = struct {
         s.typed.deinit();
         s.server.deinit();
         s.model.deinit();
+        s.repo_url.deinit();
+        gpa.free(s.repo_sync);
         if (s.hint) |h| gpa.free(h);
         if (s.shown) |id| gpa.free(id);
         s.setModels(gpa, &.{});
@@ -61,17 +66,53 @@ pub const State = struct {
     }
 };
 
+fn shoppingRepoRow(b: *Browser, c: *ui.Context, p: *const Palette, s: *State) void {
+    if (!std.mem.eql(u8, s.repo_sync, b.prefs.shopping_repo_url)) {
+        b.gpa.free(s.repo_sync);
+        s.repo_sync = b.gpa.dupe(u8, b.prefs.shopping_repo_url) catch &.{};
+        s.repo_url.set(b.prefs.shopping_repo_url);
+    }
+    frame.rule(c, p);
+    ui.column(c, .{ .width = .fill, .padding = .xy(14, 11), .gap = 6 });
+    defer ui.end(c);
+    ui.text(c, "Open coupon repository (optional)", .{ .size = 13, .color = p.ink });
+    ui.text(c, s.repo_error orelse "HTTPS JSON feed of community promo codes (no cookies or tracking)", .{ .size = 11.5, .color = if (s.repo_error != null) p.ink else p.muted, .wrap = true });
+    ui.row(c, .{ .width = .fill, .gap = 6, .align_items = .center });
+    defer ui.end(c);
+    const submitted = field(c, p, &s.repo_url, "https://example.com/codes.json", 240, false).submitted;
+    if (controls.pill(c, p, "Save", .{}).clicked or submitted) {
+        const trimmed = std.mem.trim(u8, s.repo_url.text(), " \t\r\n");
+        if (trimmed.len == 0) {
+            b.prefs.set("shopping_repo_url", "");
+            s.repo_error = null;
+        } else if (@import("../../shopping/store.zig").isSafeRepoUrl(trimmed, b.kea.opts.root != null)) {
+            b.prefs.set("shopping_repo_url", trimmed);
+            s.repo_error = null;
+        } else {
+            s.repo_error = "Use a public https:// JSON URL";
+        }
+    }
+    if (controls.pill(c, p, "Clear", .{}).clicked) {
+        s.repo_url.set("");
+        b.prefs.set("shopping_repo_url", "");
+        s.repo_error = null;
+    }
+}
+
 pub fn view(b: *Browser, c: *ui.Context, p: *const Palette) void {
     const s = &b.settings.ai;
     {
         plate.cardBox(c, p);
         defer ui.end(c);
-        _ = frame.prefLine(b, c, p, "ai", "Use AI on pages", "Summarize a page, or open Ubi Chat, from the View menu. Nothing is sent until you ask");
+        if (frame.prefLine(b, c, p, "ai", "Use AI on pages", "Summarize a page, or open Ubi Chat, from the View menu. Nothing is sent until you ask")) @import("../../web/tab_scripts.zig").shoppingChanged(b);
         if (b.prefs.ai) {
             frame.rule(c, p);
             _ = frame.prefLine(b, c, p, "ubi_tools", "Let Ubi Chat look through your tabs, history and bookmarks", "When a question needs it, Ubi Chat can search your open tabs, history and bookmarks or read an open tab");
             frame.rule(c, p);
             _ = frame.prefLine(b, c, p, "ai_researcher", "Automatic Researcher Mode", "Automatically explain each section of papers, PDFs, code repositories, math/science pages, and posts");
+            frame.rule(c, p);
+            if (frame.prefLine(b, c, p, "ai_shopping", "Shopping Promo Codes", "Detect checkout promo fields and find, test, and apply the best active discount codes")) @import("../../web/tab_scripts.zig").shoppingChanged(b);
+            if (b.prefs.ai_shopping) shoppingRepoRow(b, c, p, s);
             frame.rule(c, p);
             _ = frame.prefLine(b, c, p, "ai_web_search", "Web search and SDK plugins", "Let Gemini, Anthropic and OpenRouter search the web and read URLs");
             frame.rule(c, p);

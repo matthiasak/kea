@@ -265,4 +265,7 @@ test {
     _ = @import("agent/gather.zig");
     _ = @import("agent/handler.zig");
     _ = @import("agent/server.zig");
+    _ = @import("shopping/store.zig");
+    _ = @import("shopping/ai_search.zig");
+    _ = @import("shopping/evaluator.zig");
 }

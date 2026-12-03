@@ -20,6 +20,7 @@ const Curtain = @import("../data/curtain.zig").Curtain;
 const Shield = @import("../web/shield.zig").Shield;
 const Loot = @import("../data/loot.zig").Loot;
 const Fetches = @import("../web/downloads.zig").Fetches;
+const ShoppingStore = @import("../shopping/store.zig").ShoppingStore;
 
 /// The app's name wherever Swift's strings name Kea the app.
 pub const app_name = "Kea";
@@ -73,6 +74,7 @@ pub const Kea = struct {
     loot: Loot = undefined,
     /// Downloads while they happen, every window's (`Shared.fetches`).
     fetches: Fetches = undefined,
+    shopping_store: ShoppingStore = undefined,
     /// The bookmarks' own window, one for the app (`PanelWindow.bookmarks`).
     marks_window: ?*@import("../chrome/popped.zig").PanelWindow = null,
     /// Your own keys for the menu commands (`ShortcutStore.shared`).
@@ -121,6 +123,7 @@ pub const Kea = struct {
             .pins = undefined,
             .spaces = undefined,
         };
+        self.shopping_store = ShoppingStore.init(gpa, &self.store);
         self.prefs = Prefs.init(gpa, &self.store, .{
             .testing = opts.root != null,
             .app = platform.nativeApp(ui_app),
@@ -233,8 +236,10 @@ pub const Kea = struct {
         self.bookmarks.deinit();
         self.history.deinit();
         // After every browser's assistant went with its window.
+        @import("../shopping/evaluator.zig").forgetAll();
         self.ai.destroy();
         self.shortcuts.deinit();
+        self.shopping_store.deinit();
         self.prefs.deinit();
         self.store.deinit();
         self.gpa.destroy(self);

@@ -278,6 +278,7 @@ fn didCommit(self: objc.Object, _: objc.SEL, wv: objc.Object, navigation: ?objc.
     // `didCommit()`: the page on screen is the new one; what the old one
     // waited for under its field went with it.
     t.kea.passkeys.forget(wv);
+    @import("../shopping/evaluator.zig").forget(t.serial);
     if (tab_mod.currentUrl(wv)) |u| if (u.len > 0 and !std.mem.eql(u8, u, "about:blank")) t.own(&t.committed, u);
     ext_nav.ended(t, wv, navigation, true);
     if (t.browser) |b| if (t.id == b.active_id) @import("../chrome/link_bubble.zig").dismiss(b);

@@ -20,6 +20,7 @@ test {
     _ = @import("organize.zig");
     _ = @import("chat.zig");
     _ = @import("researcher.zig");
+    _ = @import("shopping.zig");
     _ = @import("chat_turns.zig");
     _ = @import("sync.zig");
     _ = @import("sync_safety.zig");
